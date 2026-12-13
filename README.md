@@ -94,7 +94,16 @@ Not deployed yet. Domains (all A records to 187.124.162.239):
 
 Production settings are in `.env.production.example`: CORS allows `www`, the apex and `admin`; UPayments returns customers to `https://www.darwajd.com/checkout/result`; the webhook to set in the UPayments dashboard is `https://back.darwajd.com/api/payments/upayments/webhook`; Mailgun reset links point to `https://admin.darwajd.com/reset-password`.
 
-Steps on the server: install Node 22 and MySQL 8, create the `darwajd` database and user, copy `.env.production.example` to `.env` and fill in the secrets, run `npm ci && npm run build && npm run migrate && npm run seed`, then keep `npm start` running with pm2 or systemd. nginx for the API, with HTTPS from Let's Encrypt (`certbot --nginx -d back.darwajd.com`):
+**The server already runs another website. Nothing here may change it.** Before deploying:
+
+- Look at what is there first: `ls /etc/nginx/sites-enabled/ /etc/nginx/conf.d/`, `sudo nginx -T | grep server_name`, `sudo ss -ltnp` (ports in use), `pm2 ls` / `systemctl list-units --type=service`, and `mysql -e "show databases"`.
+- Add **new** files only (for example `/etc/nginx/sites-available/back.darwajd.com`, symlinked into `sites-enabled`). Never edit or replace the existing site's file or the `default` server block, and don't add `default_server` to ours.
+- Pick a free port for the API. If 4000 is taken, set `PORT` in `.env` and the `proxy_pass` port to the same free number.
+- Use a new MySQL database and user (`darwajd`) with rights on that database only. Don't touch the existing site's databases or the root password.
+- Run `sudo nginx -t` before `sudo systemctl reload nginx` (reload, not restart). Run certbot only for our names (`-d back.darwajd.com`), so the existing site's certificates stay as they are.
+- Use a separate system user and folder (for example `/srv/darwajd`), and a separately named pm2 process (`darwajd-api`).
+
+Steps on the server: install Node 22 and MySQL 8, create the `darwajd` database and user, copy `.env.production.example` to `.env` and fill in the secrets, run `npm ci && npm run build && npm run migrate && npm run seed`, then keep it running with `pm2 start npm --name darwajd-api -- start` (or a systemd unit). nginx for the API, with HTTPS from Let's Encrypt (`certbot --nginx -d back.darwajd.com`):
 
 ```nginx
 server {
