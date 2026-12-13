@@ -96,6 +96,23 @@ describe('cart and checkout', () => {
     expect(bad.body.coupon).toMatchObject({ valid: false, reason: 'invalid' });
   });
 
+  it('charges the delivery fee of the chosen area, else its governorate, else the default', async () => {
+    const admin = await createUser('admin');
+    await request(app).put('/api/admin/settings').set(auth(admin))
+      .send({ delivery_fee: '1.000', governorate_fees: { 'الجهراء': '2.000' }, area_fees: { 'السالمية': '0.750', 'العبدلي': '3.500' } }).expect(200);
+    const q = (a: object) => request(app).post('/api/store/cart/quote').send({ items: [{ book_id: book, quantity: 1 }], ...a }).expect(200);
+    expect((await q({ governorate: 'حولي', area: 'السالمية' })).body).toMatchObject({ delivery_fee: '0.750', total: '4.750' });
+    expect((await q({ governorate: 'الجهراء', area: 'العبدلي' })).body).toMatchObject({ delivery_fee: '3.500' });
+    expect((await q({ governorate: 'الجهراء', area: 'القصر' })).body).toMatchObject({ delivery_fee: '2.000' });
+    expect((await q({ governorate: 'حولي', area: 'حطين' })).body).toMatchObject({ delivery_fee: '1.000' });
+    expect((await q({})).body).toMatchObject({ delivery_fee: '1.000' });
+    mockGateway();
+    const res = await request(app).post('/api/store/checkout')
+      .send({ items: [{ book_id: book, quantity: 1 }], customer: { name: 'قارئ', email: 'fee@example.com', phone: '99887766' }, address, payment_method: 'knet' }).expect(201);
+    const o = await db('orders').where({ number: res.body.order_number }).first();
+    expect(o).toMatchObject({ delivery_fee: '0.750', total: '4.750' });
+  });
+
   it('guest checkout reserves stock, returns the payment link, and the result page confirms payment', async () => {
     mockGateway();
     const res = await request(app).post('/api/store/checkout')

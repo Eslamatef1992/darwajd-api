@@ -1,7 +1,7 @@
 import { db, type Trx } from '../db/index.js';
 import { badRequest } from '../lib/errors.js';
 import { fromFils, percentOf, toFils } from '../lib/money.js';
-import { getSettings } from './settings.js';
+import { deliveryFeeFor, getSettings } from './settings.js';
 
 export interface CartInputItem {
   book_id: number;
@@ -56,7 +56,7 @@ export async function checkCoupon(code: string, subtotal: number, trx: Trx | typ
  * Prices a cart from the database (the browser's prices are never trusted).
  * Quantities are merged per book; books that are missing or short on stock are listed in `unavailable`.
  */
-export async function quoteCart(items: CartInputItem[], couponCode?: string | null, trx: Trx | typeof db = db): Promise<Quote> {
+export async function quoteCart(items: CartInputItem[], couponCode?: string | null, trx: Trx | typeof db = db, address?: { governorate?: string | null; area?: string | null } | null): Promise<Quote> {
   const merged = new Map<number, number>();
   for (const i of items) merged.set(i.book_id, (merged.get(i.book_id) ?? 0) + i.quantity);
   const ids = [...merged.keys()];
@@ -96,7 +96,7 @@ export async function quoteCart(items: CartInputItem[], couponCode?: string | nu
   const settings = await getSettings();
   const threshold = toFils(settings.free_shipping_threshold);
   const afterDiscount = subtotal - discount;
-  const delivery = lines.length === 0 || (threshold > 0 && afterDiscount >= threshold) ? 0 : toFils(settings.delivery_fee);
+  const delivery = lines.length === 0 || (threshold > 0 && afterDiscount >= threshold) ? 0 : toFils(deliveryFeeFor(settings, address));
   return {
     lines, unavailable,
     subtotal: fromFils(subtotal), discount: fromFils(discount), delivery_fee: fromFils(delivery),

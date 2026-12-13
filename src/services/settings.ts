@@ -10,6 +10,10 @@ export interface StoreSettings {
   pos_cash_difference_threshold: string;
   pos_return_days: number;
   governorates: { name: string; areas: string[] }[];
+  /** Delivery fee per governorate (KWD). Missing = delivery_fee. */
+  governorate_fees: Record<string, string>;
+  /** Delivery fee per area (KWD), keyed by the area's Arabic name. Wins over the governorate fee. */
+  area_fees: Record<string, string>;
   /** Display-only conversion for GCC visitors: units of each currency per 1 KWD. Orders are charged in KWD. */
   currency_rates: Record<string, number>;
 }
@@ -31,6 +35,8 @@ export const defaultSettings: StoreSettings = {
     { name: 'الجهراء', areas: [] },
     { name: 'مبارك الكبير', areas: [] },
   ],
+  governorate_fees: {},
+  area_fees: {},
   currency_rates: { SAR: 12.2, AED: 11.95, QAR: 11.85, BHD: 1.225, OMR: 1.255 },
 };
 
@@ -63,4 +69,15 @@ export async function saveSettings(patch: Partial<StoreSettings>) {
       .merge();
   }
   return getSettings();
+}
+
+/** Delivery fee in KWD for an address: the area's own fee, else its governorate's, else the default fee. */
+export function deliveryFeeFor(s: StoreSettings, address?: { governorate?: string | null; area?: string | null } | null): string {
+  const area = address?.area?.trim();
+  const gov = address?.governorate?.trim();
+  const areaFee = area ? s.area_fees?.[area] : undefined;
+  if (areaFee !== undefined && areaFee !== null && String(areaFee) !== '') return String(areaFee);
+  const govFee = gov ? s.governorate_fees?.[gov] : undefined;
+  if (govFee !== undefined && govFee !== null && String(govFee) !== '') return String(govFee);
+  return s.delivery_fee;
 }
