@@ -97,7 +97,16 @@ storeCatalogueRouter.get('/home', async (_req, res) => {
   const shelves = await Promise.all(
     categories.map(async (c) => ({ ...c, books: (await publishedBooks().where('b.category_id', c.id).orderBy('b.id', 'desc').limit(8)).map(toPublicBook) })),
   );
+  // "Book of the week" for the hero: the newest in-stock book with a cover, falling back to the newest book.
+  const featuredRow = (await publishedBooks().select('b.description').where('b.stock', '>', 0).whereNotNull('b.cover_url').orderBy('b.id', 'desc').first())
+    ?? (await publishedBooks().select('b.description').orderBy('b.id', 'desc').first());
+  // Quote banner: a poetry book with a description (its first line is shown as the quote).
+  const spotlightRow = await publishedBooks().select('b.description').where('c.shelf_color', 'poetry').whereNotNull('b.description')
+    .modify((q) => { if (featuredRow) q.whereNot('b.id', featuredRow.id); }).orderBy('b.id', 'desc').first();
+  const withDescription = (b?: BookRow & { description?: string | null }) => (b ? { ...toPublicBook(b), description: b.description ?? null } : null);
   res.json({
+    featured: withDescription(featuredRow),
+    spotlight: withDescription(spotlightRow),
     new_arrivals: newArrivals.map(toPublicBook),
     bestsellers: bestsellers.map(toPublicBook),
     offers: offers.map(toPublicBook),
@@ -120,7 +129,7 @@ storeCatalogueRouter.get('/books', async (req, res) => {
   const query = publishedBooks();
   if (q.search) {
     const s = `%${q.search}%`;
-    query.where((w) => w.whereLike('b.title_ar', s).orWhereLike('b.title_en', s).orWhereLike('a.name_ar', s).orWhereLike('a.name_en', s).orWhere('b.isbn', q.search!.replace(/-/g, '')));
+    query.where((w) => w.where('b.title_ar', 'like', s).orWhere('b.title_en', 'like', s).orWhere('a.name_ar', 'like', s).orWhere('a.name_en', 'like', s).orWhere('b.isbn', q.search!.replace(/-/g, '')));
   }
   if (q.category) query.where('c.slug', q.category);
   if (q.author) query.where('a.slug', q.author);
@@ -206,7 +215,7 @@ storeCatalogueRouter.get('/authors', async (req, res) => {
       db.raw("(select count(*) from books b where b.author_id = a.id and b.status = 'published') as book_count"))
     .whereExists(db('books as b').whereRaw('b.author_id = a.id').where('b.status', 'published'))
     .orderBy('a.name_ar');
-  if (q.search) query.where((w) => w.whereLike('a.name_ar', `%${q.search}%`).orWhereLike('a.name_en', `%${q.search}%`));
+  if (q.search) query.where((w) => w.where('a.name_ar', 'like', `%${q.search}%`).orWhere('a.name_en', 'like', `%${q.search}%`));
   res.json(await paginate(query, q));
 });
 
@@ -239,8 +248,8 @@ storeCatalogueRouter.get('/search/suggest', async (req, res) => {
   const { q, scope } = parse(z.object({ q: z.string().trim().min(1).max(100), scope: z.enum(['all', 'books', 'authors']).default('all') }), req.query);
   const s = `%${q}%`;
   const [books, authors] = await Promise.all([
-    scope === 'authors' ? [] : publishedBooks().where((w) => w.whereLike('b.title_ar', s).orWhereLike('b.title_en', s).orWhere('b.isbn', q.replace(/-/g, ''))).orderBy('b.id', 'desc').limit(6),
-    scope === 'books' ? [] : db('authors').where((w) => w.whereLike('name_ar', s).orWhereLike('name_en', s)).limit(4).select('id', 'name_ar', 'slug', 'photo_url'),
+    scope === 'authors' ? [] : publishedBooks().where((w) => w.where('b.title_ar', 'like', s).orWhere('b.title_en', 'like', s).orWhere('b.isbn', q.replace(/-/g, ''))).orderBy('b.id', 'desc').limit(6),
+    scope === 'books' ? [] : db('authors').where((w) => w.where('name_ar', 'like', s).orWhere('name_en', 'like', s)).limit(4).select('id', 'name_ar', 'slug', 'photo_url'),
   ]);
   res.json({ books: (books as BookRow[]).map(toPublicBook), authors });
 });

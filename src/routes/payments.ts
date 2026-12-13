@@ -40,7 +40,7 @@ paymentsRouter.get('/', requireAuth, requireRole('editor'), async (req, res) => 
     .orderBy('p.id', 'desc');
   if (q.status) query.where('p.status', q.status);
   if (q.provider) query.where('p.provider', q.provider);
-  if (q.search) query.where((w) => w.whereLike('o.number', `%${q.search}%`).orWhere('p.track_id', q.search!).orWhere('p.payment_id', q.search!).orWhere('p.reference', q.search!));
+  if (q.search) query.where((w) => w.where('o.number', 'like', `%${q.search}%`).orWhere('p.track_id', q.search!).orWhere('p.payment_id', q.search!).orWhere('p.reference', q.search!));
   res.json(await paginate(query, q));
 });
 

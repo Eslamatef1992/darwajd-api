@@ -44,6 +44,12 @@ describe('storefront catalogue', () => {
     const home = await request(app).get('/api/store/home').expect(200);
     expect(home.body.offers).toHaveLength(1);
     expect(home.body.shelves[0].books).toHaveLength(1);
+    expect(home.body.featured).toMatchObject({ slug: 'pub' });
+    // Arabic and case-insensitive search (knex whereLike forced utf8_bin and failed on utf8mb4).
+    const ar = await request(app).get('/api/store/books').query({ search: 'منشو' }).expect(200);
+    expect(ar.body.total).toBe(1);
+    const byAuthor = await request(app).get('/api/store/search/suggest').query({ q: 'كاتب' }).expect(200);
+    expect(byAuthor.body.authors).toHaveLength(1);
   });
 
   it('takes reviews and back-in-stock requests, and emails when the book returns', async () => {

@@ -29,7 +29,7 @@ const couponBody = z
 couponsRouter.get('/', staff, async (req, res) => {
   const q = parse(pageQuery.extend({ search: z.string().optional() }), req.query);
   const query = db('coupons').orderBy('id', 'desc');
-  if (q.search) query.whereLike('code', `%${q.search}%`);
+  if (q.search) query.where('code', 'like', `%${q.search}%`);
   const page = await paginate<Record<string, unknown>>(query, q);
   const now = new Date();
   page.data = page.data.map((c) => ({

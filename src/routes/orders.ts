@@ -37,7 +37,7 @@ function listOrdersQuery(q: z.infer<typeof listQuery>) {
     .orderBy('o.id', 'desc');
   if (q.search) {
     const s = q.search.trim();
-    query.where((w) => w.whereLike('o.number', `%${s}%`).orWhereLike('o.customer_phone', `%${s}%`).orWhereLike('o.customer_name', `%${s}%`));
+    query.where((w) => w.where('o.number', 'like', `%${s}%`).orWhere('o.customer_phone', 'like', `%${s}%`).orWhere('o.customer_name', 'like', `%${s}%`));
   }
   if (q.status) query.where('o.status', q.status);
   if (q.channel) query.where('o.channel', q.channel);

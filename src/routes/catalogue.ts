@@ -34,7 +34,7 @@ catalogueRouter.get('/authors', editors, async (req, res) => {
   const query = db('authors as a')
     .select('a.*', db.raw('(select count(*) from books b where b.author_id = a.id) as book_count'))
     .orderBy('a.name_ar');
-  if (q.search) query.where((w) => w.whereLike('a.name_ar', `%${q.search}%`).orWhereLike('a.name_en', `%${q.search}%`));
+  if (q.search) query.where((w) => w.where('a.name_ar', 'like', `%${q.search}%`).orWhere('a.name_en', 'like', `%${q.search}%`));
   res.json(await paginate(query, q));
 });
 
@@ -148,7 +148,7 @@ catalogueRouter.get('/books', requireRole('editor', 'sales'), async (req, res) =
     .select(bookSelect);
   if (q.search) {
     const s = `%${q.search}%`;
-    query.where((w) => w.whereLike('b.title_ar', s).orWhereLike('b.title_en', s).orWhere('b.isbn', q.search!.replace(/-/g, '')).orWhereLike('a.name_ar', s));
+    query.where((w) => w.where('b.title_ar', 'like', s).orWhere('b.title_en', 'like', s).orWhere('b.isbn', q.search!.replace(/-/g, '')).orWhere('a.name_ar', 'like', s));
   }
   if (q.status) query.where('b.status', q.status);
   if (q.category_id) query.where('b.category_id', q.category_id);

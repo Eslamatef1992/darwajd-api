@@ -15,7 +15,7 @@ customersRouter.get('/', requireRole('editor'), async (req, res) => {
       db.raw("(select count(*) from orders o where o.customer_id = c.id and o.status not in ('cancelled','pending_payment','payment_failed')) as order_count"),
       db.raw("(select coalesce(sum(total - refunded_total),0) from orders o where o.customer_id = c.id and o.status not in ('cancelled','pending_payment','payment_failed')) as total_spent"))
     .orderBy('c.id', 'desc');
-  if (q.search) query.where((w) => w.whereLike('c.name', `%${q.search}%`).orWhereLike('c.email', `%${q.search}%`).orWhereLike('c.phone', `%${q.search}%`));
+  if (q.search) query.where((w) => w.where('c.name', 'like', `%${q.search}%`).orWhere('c.email', 'like', `%${q.search}%`).orWhere('c.phone', 'like', `%${q.search}%`));
   if (q.type) query.where('c.is_guest', q.type === 'guest');
   res.json(await paginate(query, q));
 });

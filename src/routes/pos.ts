@@ -141,7 +141,7 @@ function strip<T extends Record<string, unknown>>(t: T) {
 
 posRouter.get('/customers', cashiers, async (req, res) => {
   const { phone } = parse(z.object({ phone: z.string().trim().min(3) }), req.query);
-  const rows = await db('customers').whereLike('phone', `%${phone}%`).limit(10).select('id', 'name', 'phone', 'email');
+  const rows = await db('customers').where('phone', 'like', `%${phone}%`).limit(10).select('id', 'name', 'phone', 'email');
   res.json({ data: rows });
 });
 
@@ -284,7 +284,7 @@ posRouter.get('/sales', cashiers, async (req, res) => {
       db.raw('(select coalesce(sum(quantity),0) from order_items i where i.order_id = o.id) as item_count'))
     .orderBy('o.id', 'desc');
   if (sessionId) query.where('o.pos_session_id', sessionId);
-  if (q.search) query.where((w) => w.whereLike('o.number', `%${q.search}%`).orWhereLike('o.invoice_number', `%${q.search}%`));
+  if (q.search) query.where((w) => w.where('o.number', 'like', `%${q.search}%`).orWhere('o.invoice_number', 'like', `%${q.search}%`));
   res.json(await paginate(query, q));
 });
 
