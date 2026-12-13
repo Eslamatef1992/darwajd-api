@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/db/index.js';
 import { outbox } from '../src/services/mailgun.js';
+import { expireUnpaidOrders } from '../src/services/payments.js';
 import { app, auth, createBook, createUser, resetDb } from './helpers.js';
 
 const address = { governorate: 'حولي', area: 'السالمية', block: '5', street: '10', house: '3' };
@@ -111,6 +112,19 @@ describe('cart and checkout', () => {
     await request(app).post('/api/store/checkout').send({ items: [{ book_id: book, quantity: 2 }], customer, address, payment_method: 'cc' }).expect(502);
     expect((await db('books').where({ id: book }).first()).stock).toBe(5);
     expect((await db('orders').first()).status).toBe('cancelled');
+  });
+
+  it('releases stock from orders that were never paid, and a late payment still counts', async () => {
+    mockGateway();
+    const res = await request(app).post('/api/store/checkout').send({ items: [{ book_id: book, quantity: 2 }], customer, address, payment_method: 'knet' }).expect(201);
+    await db('orders').where({ number: res.body.order_number }).update({ created_at: new Date(Date.now() - 2 * 3600 * 1000) });
+    expect(await expireUnpaidOrders(60)).toBe(1);
+    expect((await db('books').where({ id: book }).first()).stock).toBe(5);
+    vi.restoreAllMocks();
+    mockGateway({ transaction: { result: 'CAPTURED', order_id: res.body.order_number, track_id: 'LATE', isTerminalStatus: true } });
+    await request(app).post('/api/payments/upayments/webhook').send({ track_id: 'LATE' }).expect(200);
+    expect((await db('orders').where({ number: res.body.order_number }).first()).status).toBe('paid');
+    expect((await db('books').where({ id: book }).first()).stock).toBe(3);
   });
 
   it('lets a failed payment be retried with another method', async () => {

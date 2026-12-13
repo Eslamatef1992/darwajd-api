@@ -96,3 +96,28 @@ export async function applyUPaymentsStatus(trackId: string) {
   }
   return { ok: true as const, orderId: order.id, outcome };
 }
+
+/**
+ * Web orders reserve stock at checkout. When the customer never finishes paying (closed the tab,
+ * left the gateway), the order is marked payment_failed after `minutes` so the books go back on sale.
+ * A late successful payment still works: applyUPaymentsStatus takes the stock again.
+ */
+export async function expireUnpaidOrders(minutes = 60): Promise<number> {
+  const stale = await db('orders')
+    .where({ channel: 'web', status: 'pending_payment' })
+    .where('created_at', '<', new Date(Date.now() - minutes * 60 * 1000))
+    .select('id');
+  let n = 0;
+  for (const { id } of stale) {
+    await db.transaction(async (trx) => {
+      const o = await trx('orders').where({ id }).forUpdate().first();
+      if (o.status !== 'pending_payment') return;
+      const items = await trx('order_items').where({ order_id: id }).whereNotNull('book_id');
+      for (const i of items) await moveStock(trx, { bookId: i.book_id, change: i.quantity, reason: 'order_cancel', note: 'Payment not completed', orderId: id });
+      await trx('orders').where({ id }).update({ status: 'payment_failed', payment_status: 'failed', updated_at: trx.fn.now() });
+      await addEvent(trx, { orderId: id, type: 'payment', from: 'pending_payment', to: 'payment_failed', note: `Payment not completed within ${minutes} minutes` });
+      n++;
+    });
+  }
+  return n;
+}
