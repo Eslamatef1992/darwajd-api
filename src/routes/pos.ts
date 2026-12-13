@@ -20,6 +20,12 @@ const cashiers = requireRole('sales');
 const money = z.union([z.string(), z.number()]).transform((v) => toFils(v));
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 
+/** Sale price applies only when it is set and lower than the list price. */
+function effectiveFils(b: { price: string; sale_price: string | null }): number {
+  const sale = toFils(b.sale_price);
+  return sale > 0 && sale < toFils(b.price) ? sale : toFils(b.price);
+}
+
 async function openSessionFor(userId: number, trx: Trx | typeof db = db) {
   return trx('pos_sessions').where({ admin_user_id: userId, status: 'open' }).first();
 }
@@ -189,7 +195,7 @@ posRouter.post('/sales', cashiers, async (req, res) => {
       const b = byId.get(i.book_id);
       if (!b) throw badRequest('book_not_found', `Book ${i.book_id} not found`);
       // Offline sales keep the price the cashier saw; online sales always use the current price.
-      const unit = body.offline && i.unit_price !== undefined ? i.unit_price : toFils(b.sale_price ?? b.price);
+      const unit = body.offline && i.unit_price !== undefined ? i.unit_price : effectiveFils(b);
       const gross = unit * i.quantity;
       if (i.line_discount > gross) throw badRequest('invalid_discount', 'A line discount is larger than the line total');
       subtotal += gross - i.line_discount;

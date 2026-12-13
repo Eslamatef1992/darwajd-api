@@ -49,3 +49,18 @@ describe('catalogue and inventory', () => {
     expect(out.body.total).toBe(1);
   });
 });
+
+describe('book form edge cases', () => {
+  it('treats an empty or zero sale price as no sale price', async () => {
+    await resetDb();
+    const token = await createUser('editor');
+    const b = await request(app).post('/api/admin/books').set(auth(token)).send({ title_ar: 'س', price: '2.000', sale_price: '', isbn: '' });
+    expect(b.status).toBe(201);
+    expect(b.body.sale_price).toBeNull();
+    expect(b.body.isbn).toBeNull();
+    const u = await request(app).put(`/api/admin/books/${b.body.id}`).set(auth(token)).send({ title_ar: 'س', price: '2.000', sale_price: '0' });
+    expect(u.body.sale_price).toBeNull();
+    const s = await request(app).put(`/api/admin/books/${b.body.id}`).set(auth(token)).send({ title_ar: 'س', price: '2.000', sale_price: '1.5' });
+    expect(s.body.sale_price).toBe('1.500');
+  });
+});

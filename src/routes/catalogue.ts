@@ -111,9 +111,10 @@ const bookBody = z.object({
   title_en: optionalText(255),
   author_id: z.coerce.number().int().positive().nullish(),
   category_id: z.coerce.number().int().positive().nullish(),
-  isbn: z.string().trim().regex(/^[0-9Xx-]{10,17}$/, 'ISBN must be 10 or 13 digits').nullish().or(z.literal('')).transform((v) => v || null),
+  isbn: z.preprocess((v) => (v === '' ? null : v), z.string().trim().regex(/^[0-9Xx-]{10,17}$/, 'ISBN must be 10 or 13 digits').nullish()).transform((v) => v || null),
   price: moneyStr,
-  sale_price: moneyStr.nullish().or(z.literal('')).transform((v) => (v ? v : null)),
+  // Empty or zero means "no sale price".
+  sale_price: z.preprocess((v) => (v === '' || v === undefined ? null : v), moneyStr.nullable()).transform((v) => (v && toFils(v) > 0 ? v : null)),
   low_stock_threshold: z.coerce.number().int().min(0).default(5),
   cover_url: optionalText(255),
   format: optionalText(40),
