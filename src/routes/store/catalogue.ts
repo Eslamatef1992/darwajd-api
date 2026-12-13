@@ -1,3 +1,4 @@
+import { reqLang } from '../../lib/lang.js';
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import type { Knex } from 'knex';
@@ -291,7 +292,7 @@ storeCatalogueRouter.post('/books/:slug/notify-me', formLimiter, async (req, res
   const book = await db('books').where({ slug: req.params.slug, status: 'published' }).first('id');
   if (!book) throw notFound('Book');
   const existing = await db('back_in_stock_requests').where({ book_id: book.id, email }).whereNull('notified_at').first('id');
-  if (!existing) await db('back_in_stock_requests').insert({ book_id: book.id, email });
+  if (!existing) await db('back_in_stock_requests').insert({ book_id: book.id, email, lang: reqLang(req) });
   res.status(201).json({ ok: true });
 });
 

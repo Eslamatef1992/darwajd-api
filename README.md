@@ -85,16 +85,22 @@ Errors always look like `{ "error": { "code": "insufficient_stock", "message": "
 
 ## Mailgun
 
-`src/services/mailgun.ts` sends stored templates with `t:variables`. When `MAILGUN_API_KEY` is empty, emails are logged instead of sent (dev and tests).
+`src/services/mailgun.ts` sends bilingual HTML emails built in `src/emails/render.ts` (no templates to upload).
+Every email holds the whole message in Arabic and English: the recipient's language first, the other below.
+The language is the one the customer uses on the website (`customers.lang`, `orders.lang`, sent by the site as `X-Lang`).
+When `MAILGUN_API_KEY` is empty, emails are logged instead of sent (dev and tests).
 
-| Template | Sent when |
+| Email | Sent when |
 | --- | --- |
-| `password-reset` | Admin forgot password (link valid 1 hour) |
-| `order-shipped` | Staff set an order to shipped |
+| `welcome` | A customer signs up |
+| `password-reset` | Customer or staff forgot password (link valid 1 hour) |
+| `order-paid` | UPayments confirms payment (order confirmation with items and totals) |
 | `payment-failed` | UPayments reports a final failed payment |
-| `back-in-stock` | Stock goes from 0 to above 0 and the storefront's `back_in_stock_requests` table has waiting emails |
+| `order-processing`, `order-shipped`, `order-delivered`, `order-cancelled`, `order-refunded` | Staff change a web order's status |
+| `order-refunded` | A refund (full or partial) goes through UPayments |
+| `back-in-stock` | Stock goes from 0 to above 0 and someone asked to be notified |
 
-The HTML lives in `src/emails/templates`. Upload or update all of them with `npm run mailgun:templates`.
+Send samples to a real inbox: `npm run mail:test -- you@example.com [ar|en] [kind]`.
 
 ## Deploying
 

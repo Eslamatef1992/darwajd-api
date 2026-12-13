@@ -46,6 +46,10 @@ describe('web orders, UPayments and Mailgun', () => {
     expect(o.body).toMatchObject({ status: 'paid', payment_status: 'paid', payment_method: 'knet', invoice_number: `INV-${10000 + id}` });
     expect(o.body.payments).toHaveLength(1);
     expect(o.body.events.filter((e: { type: string }) => e.type === 'payment')).toHaveLength(1);
+    // One confirmation email, in both languages, even though the webhook came twice.
+    const paid = outbox.filter((m) => m.template === 'order-paid');
+    expect(paid).toHaveLength(1);
+    expect(paid[0].subject).toBe(`تم تأكيد طلبك ${number} | Order ${number} confirmed`);
   });
 
   it('releases stock and emails the customer when payment fails', async () => {
@@ -54,7 +58,10 @@ describe('web orders, UPayments and Mailgun', () => {
     await request(app).post('/api/payments/upayments/webhook').send({ track_id: 'T2' }).expect(200);
     expect((await db('orders').where({ id }).first()).status).toBe('payment_failed');
     expect((await db('books').where({ id: book }).first()).stock).toBe(10);
-    expect(outbox.find((m) => m.template === 'payment-failed')?.variables).toMatchObject({ order_number: `W-${10000 + id}`, amount: '8.000', payment_method: 'كي نت' });
+    const failed = outbox.find((m) => m.template === 'payment-failed');
+    expect(failed?.variables).toMatchObject({ order_number: `W-${10000 + id}`, amount: '8.000', payment_method: 'knet' });
+    expect(failed?.html).toContain('كي نت');
+    expect(failed?.html).toContain('KNET');
   });
 
   it('moves a paid order through shipping and sends the shipped email', async () => {
@@ -66,7 +73,8 @@ describe('web orders, UPayments and Mailgun', () => {
     expect(shipped.body.status).toBe('shipped');
     const mail = outbox.find((m) => m.template === 'order-shipped');
     expect(mail?.to).toBe('ahmad@example.com');
-    expect(String(mail?.variables?.address_line)).toContain('السالمية');
+    expect(mail?.html).toContain('السالمية');
+    expect(outbox.map((m) => m.template)).toEqual(['order-processing', 'order-shipped']);
   });
 
   it('cancelling puts reserved stock back', async () => {

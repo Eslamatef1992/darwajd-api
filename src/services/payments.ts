@@ -2,14 +2,11 @@ import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
-import { sendTemplate } from './mailgun.js';
+import { sendOrderEmail } from './orderEmails.js';
 import { addEvent, assignNumbers } from './orders.js';
 import { moveStock } from './stock.js';
 import { createCharge, getPaymentStatus, mapResult, type UPaymentsSource } from './upayments.js';
 
-const methodLabels: Record<string, string> = {
-  knet: 'كي نت', cc: 'بطاقة ائتمان', 'apple-pay': 'Apple Pay', 'google-pay': 'Google Pay', 'samsung-pay': 'Samsung Pay',
-};
 
 /**
  * Start an online payment for a web order (called by the storefront checkout).
@@ -51,6 +48,7 @@ export async function applyUPaymentsStatus(trackId: string) {
   const outcome = mapResult(status.result);
   const terminal = status.isTerminalStatus !== false;
   let failedNow = false;
+  let paidNow = false;
 
   await db.transaction(async (trx) => {
     const o = await trx('orders').where({ id: order.id }).forUpdate().first();
@@ -77,6 +75,7 @@ export async function applyUPaymentsStatus(trackId: string) {
       await trx('orders').where({ id: o.id }).update({ status: 'paid', payment_status: 'paid', payment_method: paymentRow.method, updated_at: trx.fn.now() });
       if (!o.invoice_number) await assignNumbers(trx, o.id, 'web', true);
       await addEvent(trx, { orderId: o.id, type: 'payment', from: o.status, to: 'paid', note: `UPayments ${status.result} (${trackId})` });
+      paidNow = true;
     } else if (outcome === 'failed' && terminal && o.status === 'pending_payment') {
       const items = await trx('order_items').where({ order_id: o.id }).whereNotNull('book_id');
       for (const i of items) await moveStock(trx, { bookId: i.book_id, change: i.quantity, reason: 'order_cancel', note: 'Payment failed', orderId: o.id });
@@ -86,14 +85,13 @@ export async function applyUPaymentsStatus(trackId: string) {
     }
   });
 
-  if (failedNow && order.customer_email) {
-    await sendTemplate(order.customer_email, `لم تكتمل عملية الدفع للطلب ${order.number}`, 'payment-failed', {
-      order_number: order.number,
-      amount: order.total,
-      payment_method: methodLabels[status.payment_method ?? ''] ?? status.payment_method ?? '',
+  if (failedNow) {
+    await sendOrderEmail(order.id, 'payment-failed', {
+      payment_method: status.payment_method ?? null,
       retry_url: `${config.webUrl}/checkout/retry?order=${order.number}${order.access_token ? `&token=${order.access_token}` : ''}`,
     });
   }
+  if (paidNow) await sendOrderEmail(order.id, 'order-paid');
   return { ok: true as const, orderId: order.id, outcome };
 }
 

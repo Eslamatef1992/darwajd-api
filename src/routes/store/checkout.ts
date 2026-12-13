@@ -12,6 +12,7 @@ import { logger } from '../../lib/logger.js';
 import { parse } from '../../lib/validate.js';
 import { optionalCustomer } from '../../middleware/customerAuth.js';
 import { assertCartOk, quoteCart } from '../../services/cart.js';
+import { asLang, reqLang } from '../../lib/lang.js';
 import { sendText } from '../../services/mailgun.js';
 import { addEvent, assignNumbers } from '../../services/orders.js';
 import { applyUPaymentsStatus, startUPaymentsCharge } from '../../services/payments.js';
@@ -51,6 +52,7 @@ checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => 
   const body = parse(checkoutBody, req.body);
   if (!body.address && !body.address_id) throw badRequest('validation_error', 'Some fields are invalid', [{ path: 'address', message: 'Delivery address is required' }]);
   const accessToken = crypto.randomBytes(24).toString('hex');
+  const lang = reqLang(req);
 
   const orderId = await db.transaction(async (trx) => {
     let address = body.address as Record<string, unknown> | undefined;
@@ -65,14 +67,15 @@ checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => 
     let customerId: number;
     if (req.customer) {
       customerId = req.customer.id;
+      await trx('customers').where({ id: customerId }).update({ lang });
       if (body.save_address && body.address) await trx('addresses').insert({ ...body.address, customer_id: customerId, is_default: !(await trx('addresses').where({ customer_id: customerId }).first('id')) });
     } else {
       const guest = await trx('customers').where({ email: body.customer.email, is_guest: true }).orderBy('id', 'desc').first('id');
       if (guest) {
         customerId = guest.id;
-        await trx('customers').where({ id: guest.id }).update({ name: body.customer.name, phone: body.customer.phone, updated_at: trx.fn.now() });
+        await trx('customers').where({ id: guest.id }).update({ name: body.customer.name, phone: body.customer.phone, lang, updated_at: trx.fn.now() });
       } else {
-        [customerId] = await trx('customers').insert({ name: body.customer.name, email: body.customer.email, phone: body.customer.phone, is_guest: true });
+        [customerId] = await trx('customers').insert({ name: body.customer.name, email: body.customer.email, phone: body.customer.phone, is_guest: true, lang });
       }
     }
 
@@ -84,7 +87,7 @@ checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => 
       customer_name: body.customer.name, customer_email: body.customer.email, customer_phone: body.customer.phone,
       shipping_address: JSON.stringify(address), status: 'pending_payment', payment_status: 'pending', payment_source: body.payment_method,
       subtotal: quote.subtotal, discount: quote.discount, delivery_fee: quote.delivery_fee, total: quote.total,
-      coupon_code: quote.coupon?.valid ? quote.coupon.code : null, notes: body.notes || null, access_token: accessToken,
+      coupon_code: quote.coupon?.valid ? quote.coupon.code : null, notes: body.notes || null, access_token: accessToken, lang,
     });
     for (const l of quote.lines) {
       await trx('order_items').insert({ order_id: id, book_id: l.book_id, title: l.title, unit_price: l.unit_price, quantity: l.quantity, line_total: l.line_total });
@@ -99,7 +102,7 @@ checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => 
 
   const order = await db('orders').where({ id: orderId }).first('number');
   try {
-    const { link } = await startUPaymentsCharge(orderId, body.payment_method, 'ar');
+    const { link } = await startUPaymentsCharge(orderId, body.payment_method, lang);
     res.status(201).json({ order_number: order.number, access_token: accessToken, payment_url: link });
   } catch (err) {
     // The gateway could not start: put the books back so they are not stuck in an unpaid order.
@@ -160,7 +163,7 @@ checkoutRouter.post('/orders/:number/pay', limiter, optionalCustomer, async (req
     if (quote.unavailable.length) throw badRequest('cart_changed', 'Some books are no longer available in that quantity', quote.unavailable);
   }
   await db('orders').where({ id: o.id }).update({ payment_source: body.payment_method });
-  const { link } = await startUPaymentsCharge(o.id, body.payment_method, 'ar');
+  const { link } = await startUPaymentsCharge(o.id, body.payment_method, asLang(o.lang));
   res.json({ payment_url: link });
 });
 

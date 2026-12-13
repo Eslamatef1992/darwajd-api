@@ -7,7 +7,9 @@ import { pageQuery, paginate } from '../lib/pagination.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { parse } from '../lib/validate.js';
 import { requireRole } from '../middleware/auth.js';
-import { sendTemplate } from '../services/mailgun.js';
+import { config } from '../config.js';
+import { sendEmail } from '../services/mailgun.js';
+import { asLang } from '../lib/lang.js';
 import { moveStock } from '../services/stock.js';
 
 export const catalogueRouter = Router();
@@ -302,17 +304,17 @@ catalogueRouter.get('/books/:id/stock-movements', editors, async (req, res) => {
 async function notifyBackInStock(bookId: number) {
   try {
     if (!(await db.schema.hasTable('back_in_stock_requests'))) return;
-    const book = await db('books as b').leftJoin('authors as a', 'a.id', 'b.author_id').where('b.id', bookId).first('b.*', 'a.name_ar as author_name');
+    const book = await db('books as b').leftJoin('authors as a', 'a.id', 'b.author_id').where('b.id', bookId).first('b.*', 'a.name_ar as author_name', 'a.name_en as author_name_en');
     const waiting = await db('back_in_stock_requests').where({ book_id: bookId }).whereNull('notified_at');
     for (const r of waiting) {
-      await sendTemplate(r.email, `عاد إلى الرف: ${book.title_ar}`, 'back-in-stock', {
+      await sendEmail(r.email, 'back-in-stock', {
         book_title: book.title_ar,
-        author_name: book.author_name ?? '',
-        price: book.sale_price ?? book.price,
-        cover_url: book.cover_url ?? '',
-        book_url: `${process.env.WEB_URL ?? ''}/books/${book.slug}`,
-        unsubscribe_url: `${process.env.WEB_URL ?? ''}/unsubscribe`,
-      });
+        book_title_en: book.title_en,
+        author_name: book.author_name,
+        author_name_en: book.author_name_en,
+        cover_url: book.cover_url,
+        book_url: `${config.webUrl.replace(/\/$/, '')}/books/${book.slug}`,
+      }, asLang(r.lang));
       await db('back_in_stock_requests').where({ id: r.id }).update({ notified_at: db.fn.now() });
     }
   } catch {

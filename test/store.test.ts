@@ -231,3 +231,30 @@ describe('store settings', () => {
     expect(s.body).toMatchObject({ delivery_fee: '1.500', instagram_url: 'https://instagram.com/darwajd' });
   });
 });
+
+describe('customer emails follow the site language', () => {
+  beforeEach(async () => {
+    await resetDb();
+    outbox.length = 0;
+  });
+
+  it('sends a bilingual welcome email in the sign-up language, and resets in the language last used', async () => {
+    await request(app).post('/api/store/auth/register').set('X-Lang', 'en').send({ name: 'Reader', email: 'en@example.com', password: 'password123' }).expect(201);
+    const welcome = outbox.find((m) => m.template === 'welcome');
+    expect(welcome).toMatchObject({ to: 'en@example.com', lang: 'en', subject: 'Welcome to Dar Wajd | أهلاً بك في دار وجد' });
+    expect(welcome!.html!.indexOf('Hi Reader')).toBeLessThan(welcome!.html.indexOf('أهلاً Reader'));
+
+    // Logging in on the Arabic site switches later emails to Arabic first.
+    await request(app).post('/api/store/auth/login').set('X-Lang', 'ar').send({ email: 'en@example.com', password: 'password123' }).expect(200);
+    await request(app).post('/api/store/auth/forgot-password').send({ email: 'en@example.com' }).expect(200);
+    const reset = outbox.find((m) => m.template === 'password-reset');
+    expect(reset).toMatchObject({ lang: 'ar', subject: 'إعادة تعيين كلمة المرور | Reset your password' });
+    expect(String(reset!.variables!.reset_url)).toContain('/reset-password?token=');
+  });
+
+  it('escapes customer text in emails', async () => {
+    await request(app).post('/api/store/auth/register').send({ name: '<b>x</b>', email: 'x@example.com', password: 'password123' }).expect(201);
+    expect(outbox[0].html!).toContain('&lt;b&gt;x&lt;/b&gt;');
+    expect(outbox[0].html!).not.toContain('<b>x</b>');
+  });
+});

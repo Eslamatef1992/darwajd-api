@@ -7,7 +7,8 @@ import { fromFils, toFils } from '../lib/money.js';
 import { pageQuery, paginate } from '../lib/pagination.js';
 import { parse } from '../lib/validate.js';
 import { requireRole } from '../middleware/auth.js';
-import { sendTemplate } from '../services/mailgun.js';
+import type { EmailKind } from '../services/mailgun.js';
+import { sendOrderEmail } from '../services/orderEmails.js';
 import { addEvent, allowedTransitions, getOrderDetail, type OrderStatus } from '../services/orders.js';
 import { moveStock } from '../services/stock.js';
 import { createRefund, getPaymentStatus } from '../services/upayments.js';
@@ -100,18 +101,11 @@ ordersRouter.post('/:id/status', staff, async (req, res) => {
     return o;
   });
 
-  if (body.status === 'shipped' && order.customer_email) {
-    const items = await db('order_items').where({ order_id: id });
-    const a = typeof order.shipping_address === 'string' ? JSON.parse(order.shipping_address) : order.shipping_address;
-    await sendTemplate(order.customer_email, `طلبك ${order.number} في الطريق`, 'order-shipped', {
-      customer_name: order.customer_name ?? '',
-      order_number: order.number,
-      delivery_window: 'خلال ١-٢ يوم عمل',
-      items_summary: items.map((i) => `${i.title} × ${i.quantity}`).join('، '),
-      address_line: a ? [a.governorate, a.area, `قطعة ${a.block}`, `شارع ${a.street}`, `منزل ${a.house}`].filter(Boolean).join('، ') : '',
-      order_url: `${config.webUrl}/account/orders/${order.number}`,
-    });
-  }
+  const statusEmail: Partial<Record<OrderStatus, EmailKind>> = {
+    processing: 'order-processing', shipped: 'order-shipped', delivered: 'order-delivered', cancelled: 'order-cancelled', refunded: 'order-refunded',
+  };
+  const kind = statusEmail[body.status];
+  if (kind) await sendOrderEmail(id, kind, { note: body.note ?? null });
   res.json(await getOrderDetail(id));
 });
 
@@ -184,5 +178,6 @@ ordersRouter.post('/:id/refund', requireRole(), async (req, res) => {
     }
     await addEvent(trx, { orderId: id, type: 'refund', from: order.status, to: full ? 'refunded' : order.status, note: `${fromFils(amount)} د.ك عبر UPayments${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
   });
+  await sendOrderEmail(id, 'order-refunded', { amount: fromFils(amount) });
   res.json(await getOrderDetail(id));
 });
