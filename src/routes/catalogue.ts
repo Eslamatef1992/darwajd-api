@@ -26,7 +26,13 @@ const authorBody = z.object({
   name_ar: z.string().trim().min(1).max(160),
   name_en: optionalText(160),
   bio: z.string().max(20000).nullish(),
+  bio_en: z.string().max(20000).nullish(),
   photo_url: optionalText(255),
+  // "Coming soon" card on the author page.
+  upcoming_title_ar: optionalText(255),
+  upcoming_title_en: optionalText(255),
+  upcoming_note: optionalText(60),
+  upcoming_cover_url: optionalText(255),
 });
 
 catalogueRouter.get('/authors', editors, async (req, res) => {
@@ -119,6 +125,7 @@ const bookBody = z.object({
   cover_url: optionalText(255),
   format: optionalText(40),
   pages: z.coerce.number().int().positive().nullish(),
+  published_year: z.preprocess((v) => (v === '' ? null : v), z.coerce.number().int().min(1900).max(2100).nullish()),
   description: z.string().max(20000).nullish(),
   status: z.enum(['draft', 'published']).default('draft'),
 });

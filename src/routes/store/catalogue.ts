@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import type { Knex } from 'knex';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -18,7 +19,7 @@ const formLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: config.isTest ?
 /** Columns the website may see. Stock is reduced to a status and a purchase limit. */
 const publicBookColumns = [
   'b.id', 'b.title_ar', 'b.title_en', 'b.slug', 'b.price', 'b.sale_price', 'b.stock', 'b.low_stock_threshold', 'b.cover_url',
-  'b.format', 'b.pages', 'b.isbn', 'b.created_at', 'b.author_id', 'b.category_id',
+  'b.format', 'b.pages', 'b.isbn', 'b.created_at', 'b.published_year', 'b.author_id', 'b.category_id',
   'a.name_ar as author_name', 'a.name_en as author_name_en', 'a.slug as author_slug', 'c.name_ar as category_name', 'c.name_en as category_name_en', 'c.slug as category_slug', 'c.shelf_color',
 ];
 
@@ -26,6 +27,13 @@ const ratingCols = (k: Knex) => [
   k.raw("(select round(avg(r.rating),1) from reviews r where r.book_id = b.id and r.status = 'approved') as rating"),
   k.raw("(select count(*) from reviews r where r.book_id = b.id and r.status = 'approved') as review_count"),
 ];
+
+const PAID = ['paid', 'processing', 'shipped', 'delivered'];
+/** True when the review's customer bought the book (web or POS order that was paid). */
+const verifiedCol = (k: Knex) => k.raw(
+  `exists(select 1 from orders o join order_items oi on oi.order_id = o.id where o.customer_id = r.customer_id and oi.book_id = r.book_id and o.status in (${PAID.map(() => '?').join(',')})) as verified`, PAID);
+const reviewCols = (k: Knex) => ['r.id', 'r.name', 'r.rating', 'r.body', 'r.created_at', 'r.helpful_count', verifiedCol(k)];
+const toReview = (r: Record<string, unknown>) => ({ ...r, verified: Boolean(Number(r.verified)) });
 
 type BookRow = Record<string, unknown> & { price: string; sale_price: string | null; stock: number; low_stock_threshold: number };
 
@@ -171,20 +179,21 @@ storeCatalogueRouter.get('/books/:slug/reviews', async (req, res) => {
   const q = parse(pageQuery, req.query);
   const book = await db('books').where({ slug: req.params.slug, status: 'published' }).first('id');
   if (!book) throw notFound('Book');
-  const query = db('reviews').where({ book_id: book.id, status: 'approved' }).orderBy('id', 'desc').select('id', 'name', 'rating', 'body', 'created_at');
+  const query = db('reviews as r').where({ 'r.book_id': book.id, 'r.status': 'approved' }).orderBy('r.id', 'desc').select(reviewCols(db));
   const [page, dist] = await Promise.all([
     paginate(query, q),
     db('reviews').where({ book_id: book.id, status: 'approved' }).groupBy('rating').select('rating').count({ n: '*' }),
   ]);
   const breakdown: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   for (const d of dist as { rating: number; n: number }[]) breakdown[d.rating] = Number(d.n);
-  res.json({ ...page, breakdown });
+  res.json({ ...page, data: (page.data as Record<string, unknown>[]).map(toReview), breakdown });
 });
 
 storeCatalogueRouter.post('/books/:slug/reviews', formLimiter, optionalCustomer, async (req, res) => {
   const body = parse(z.object({
     rating: z.coerce.number().int().min(1).max(5),
-    body: z.string().trim().max(3000).nullish(),
+    body: z.string().trim().max(3000).nullish()
+      .refine((v) => !v || v.split(/\s+/).filter(Boolean).length >= 10, 'Write at least 10 words'),
     name: z.string().trim().min(1).max(120).optional(),
   }), req.body);
   const book = await db('books').where({ slug: req.params.slug, status: 'published' }).first('id');
@@ -192,7 +201,26 @@ storeCatalogueRouter.post('/books/:slug/reviews', formLimiter, optionalCustomer,
   const name = req.customer?.name || body.name;
   if (!name) throw fieldError('name', 'Name is required');
   const [id] = await db('reviews').insert({ book_id: book.id, customer_id: req.customer?.id ?? null, name, rating: body.rating, body: body.body || null });
-  res.status(201).json(await db('reviews').where({ id }).first('id', 'name', 'rating', 'body', 'created_at'));
+  const review = toReview(await db('reviews as r').where('r.id', id).first(reviewCols(db)));
+  // Reward: a reader who bought the book gets a single-use 5% coupon for the next order (once per book).
+  let reward: { code: string; percent: number } | null = null;
+  if (req.customer && review.verified) {
+    const earlier = await db('reviews').where({ book_id: book.id, customer_id: req.customer.id }).whereNot({ id }).first('id');
+    if (!earlier) {
+      const code = `WAJD5-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      await db('coupons').insert({ code, type: 'percent', value: '5.000', min_order: '0.000', usage_limit: 1, ends_at: new Date(Date.now() + 90 * 864e5) });
+      reward = { code, percent: 5 };
+    }
+  }
+  res.status(201).json({ ...review, reward });
+});
+
+/** "Was this review helpful? Yes". Anonymous; the rate limit keeps it honest enough. */
+storeCatalogueRouter.post('/reviews/:id/helpful', formLimiter, async (req, res) => {
+  const id = Number(req.params.id);
+  const n = await db('reviews').where({ id, status: 'approved' }).increment('helpful_count', 1);
+  if (!n) throw notFound('Review');
+  res.json(await db('reviews').where({ id }).first('id', 'helpful_count'));
 });
 
 function fieldError(path: string, message: string) {
@@ -221,26 +249,40 @@ storeCatalogueRouter.get('/authors', async (req, res) => {
 });
 
 storeCatalogueRouter.get('/authors/:slug', optionalCustomer, async (req, res) => {
-  const author = await db('authors').where({ slug: req.params.slug }).first('id', 'name_ar', 'name_en', 'slug', 'bio', 'photo_url');
+  const author = await db('authors').where({ slug: req.params.slug })
+    .first('id', 'name_ar', 'name_en', 'slug', 'bio', 'bio_en', 'photo_url', 'upcoming_title_ar', 'upcoming_title_en', 'upcoming_note', 'upcoming_cover_url');
   if (!author) throw notFound('Author');
-  const [books, followers, following, reviews] = await Promise.all([
+  const authorReviews = () => db('reviews as r').join('books as b', 'b.id', 'r.book_id').where({ 'b.author_id': author.id, 'r.status': 'approved' });
+  const [books, followers, following, reviews, stats, recent] = await Promise.all([
     publishedBooks().where('b.author_id', author.id).orderBy('b.id', 'desc'),
     db('author_follows').where({ author_id: author.id }).count({ n: '*' }).first(),
     req.customer ? db('author_follows').where({ author_id: author.id, email: req.customer.email }).first('id') : null,
-    db('reviews as r').join('books as b', 'b.id', 'r.book_id').where({ 'b.author_id': author.id, 'r.status': 'approved' })
-      .orderBy('r.id', 'desc').limit(6).select('r.id', 'r.name', 'r.rating', 'r.body', 'r.created_at', 'b.title_ar as book_title', 'b.slug as book_slug'),
+    authorReviews().orderBy('r.id', 'desc').limit(6).select([...reviewCols(db), 'b.title_ar as book_title', 'b.title_en as book_title_en', 'b.slug as book_slug']),
+    authorReviews().first(db.raw('round(avg(r.rating),1) as rating'), db.raw('count(*) as review_count')),
+    // Initials of the latest followers for the avatar stack.
+    db('author_follows as f').leftJoin('customers as cu', 'cu.id', 'f.customer_id').where('f.author_id', author.id).orderBy('f.id', 'desc').limit(3).select('cu.name', 'f.email'),
   ]);
-  res.json({ ...author, books: books.map(toPublicBook), follower_count: Number(followers?.n ?? 0), is_following: Boolean(following), reviews });
+  const s = stats as { rating: string | null; review_count: number } | undefined;
+  res.json({
+    ...author, books: books.map(toPublicBook), follower_count: Number(followers?.n ?? 0), is_following: Boolean(following),
+    reviews: reviews.map(toReview), rating: s?.rating ? Number(s.rating) : null, review_count: Number(s?.review_count ?? 0),
+    follower_initials: (recent as { name: string | null; email: string }[]).map((f) => (f.name || f.email).trim()[0]?.toUpperCase() ?? ''),
+  });
 });
 
 /** Follow an author by email (guests) or as the logged-in customer. */
 storeCatalogueRouter.post('/authors/:slug/follow', formLimiter, optionalCustomer, async (req, res) => {
-  const body = parse(z.object({ email: z.string().trim().toLowerCase().email().optional() }), req.body ?? {});
+  const body = parse(z.object({
+    email: z.string().trim().toLowerCase().email().optional(),
+    wants_new: z.boolean().default(true),
+    wants_offers: z.boolean().default(true),
+  }), req.body ?? {});
   const email = req.customer?.email ?? body.email;
   if (!email) throw fieldError('email', 'Email is required');
   const author = await db('authors').where({ slug: req.params.slug }).first('id');
   if (!author) throw notFound('Author');
-  await db('author_follows').insert({ author_id: author.id, email, customer_id: req.customer?.id ?? null }).onConflict(['author_id', 'email']).ignore();
+  await db('author_follows').insert({ author_id: author.id, email, customer_id: req.customer?.id ?? null, wants_new: body.wants_new, wants_offers: body.wants_offers })
+    .onConflict(['author_id', 'email']).merge(['wants_new', 'wants_offers']);
   res.status(201).json({ ok: true });
 });
 

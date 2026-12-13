@@ -55,9 +55,14 @@ describe('storefront catalogue', () => {
   it('takes reviews and back-in-stock requests, and emails when the book returns', async () => {
     const bookId = await createBook({ slug: 'gone', stock: 0 });
     await request(app).post('/api/store/books/gone/reviews').send({ rating: 4 }).expect(400); // guest needs a name
-    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4, name: 'ضيف', body: 'جميل' }).expect(201);
+    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4, name: 'ضيف', body: 'جميل' }).expect(400); // under 10 words
+    const posted = await request(app).post('/api/store/books/gone/reviews')
+      .send({ rating: 4, name: 'ضيف', body: 'رواية جميلة جداً قرأتها في ليلة واحدة وأنصح بها كل من يحب البحر' }).expect(201);
+    expect(posted.body).toMatchObject({ verified: false, reward: null, helpful_count: 0 });
+    await request(app).post(`/api/store/reviews/${posted.body.id}/helpful`).expect(200);
     const reviews = await request(app).get('/api/store/books/gone/reviews').expect(200);
     expect(reviews.body.breakdown[4]).toBe(1);
+    expect(reviews.body.data[0]).toMatchObject({ helpful_count: 1, verified: false });
     await request(app).post('/api/store/books/gone/notify-me').send({ email: 'Wait@Example.com' }).expect(201);
     await request(app).post('/api/store/books/gone/notify-me').send({ email: 'wait@example.com' }).expect(201);
     expect(await db('back_in_stock_requests').count({ n: '*' }).first()).toMatchObject({ n: 1 });
@@ -185,7 +190,11 @@ describe('customer accounts', () => {
     await db('authors').insert({ name_ar: 'كاتب', slug: 'w' });
     await request(app).post('/api/store/authors/w/follow').set(auth(token)).send({}).expect(201);
     expect((await request(app).get('/api/store/account/follows').set(auth(token))).body).toHaveLength(1);
-    expect((await request(app).get('/api/store/authors/w').set(auth(token))).body).toMatchObject({ is_following: true, follower_count: 1 });
+    expect((await request(app).get('/api/store/authors/w').set(auth(token))).body).toMatchObject({ is_following: true, follower_count: 1, rating: null, review_count: 0 });
+    // Guests choose what they want to hear about; following again updates the choice.
+    await request(app).post('/api/store/authors/w/follow').send({ email: 'g@example.com', wants_offers: false }).expect(201);
+    await request(app).post('/api/store/authors/w/follow').send({ email: 'g@example.com', wants_offers: true }).expect(201);
+    expect(await db('author_follows').where({ email: 'g@example.com' }).first()).toMatchObject({ wants_new: 1, wants_offers: 1 });
 
     outbox.length = 0;
     await request(app).post('/api/store/auth/forgot-password').send({ email: 'reader@example.com' }).expect(200);
@@ -198,6 +207,14 @@ describe('customer accounts', () => {
   it('stores contact messages for staff', async () => {
     await request(app).post('/api/store/contact').send({ type: 'publish', name: 'كاتب جديد', message: 'أود نشر روايتي' }).expect(400);
     await request(app).post('/api/store/contact').send({ type: 'publish', name: 'كاتب جديد', phone: '99990000', message: 'أود نشر روايتي' }).expect(201);
+    await request(app).post('/api/store/contact').send({ type: 'publish', name: 'كاتب', phone: '99990000', message: 'أود نشر روايتي', attachment_url: 'https://evil.example/x.docx' }).expect(400);
+    await request(app).post('/api/store/contact/attachment').attach('file', Buffer.from('x'), { filename: 'a.png', contentType: 'image/png' }).expect(400);
+    const up = await request(app).post('/api/store/contact/attachment')
+      .attach('file', Buffer.from('PK'), { filename: 'رواية.docx', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }).expect(201);
+    await request(app).post('/api/store/contact').send({
+      type: 'publish', name: 'كاتب', email: 'k@example.com', message: 'نبذة عن الرواية', book_title: 'عنوان', book_genre: 'novel', published_before: false, attachment_url: up.body.url,
+    }).expect(201);
+    expect(await db('contact_messages').where({ book_title: 'عنوان' }).first()).toMatchObject({ book_genre: 'novel', published_before: 0 });
     const admin = await createUser('editor');
     const list = await request(app).get('/api/admin/contact-messages').set(auth(admin)).expect(200);
     expect(list.body.data[0]).toMatchObject({ type: 'publish', status: 'new' });

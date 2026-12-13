@@ -1,5 +1,8 @@
 import { Router, type Request } from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { config } from '../../config.js';
@@ -161,6 +164,30 @@ checkoutRouter.post('/orders/:number/pay', limiter, optionalCustomer, async (req
   res.json({ payment_url: link });
 });
 
+// Manuscripts for "publish a book": Word files only, random names under uploads/manuscripts.
+const manuscriptDir = path.join(config.uploadDir, 'manuscripts');
+fs.mkdirSync(manuscriptDir, { recursive: true });
+const wordTypes: Record<string, string> = {
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+};
+const manuscriptUpload = multer({
+  storage: multer.diskStorage({
+    destination: manuscriptDir,
+    filename: (_req, file, cb) => cb(null, `${crypto.randomBytes(12).toString('hex')}${wordTypes[file.mimetype]}`),
+  }),
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (wordTypes[file.mimetype]) cb(null, true);
+    else cb(badRequest('invalid_file_type', 'Only Word files (.doc, .docx) are allowed'));
+  },
+});
+
+checkoutRouter.post('/contact/attachment', limiter, manuscriptUpload.single('file'), (req, res) => {
+  if (!req.file) throw badRequest('no_file', 'No file uploaded');
+  res.status(201).json({ url: `${config.apiPublicUrl}/uploads/manuscripts/${path.basename(req.file.filename)}`, name: req.file.originalname });
+});
+
 /** Contact us: book requests, publish-a-book submissions and other messages. Staff get an email. */
 checkoutRouter.post('/contact', limiter, async (req, res) => {
   const body = parse(z.object({
@@ -170,12 +197,21 @@ checkoutRouter.post('/contact', limiter, async (req, res) => {
     phone: z.string().trim().max(20).nullish(),
     subject: z.string().trim().max(200).nullish(),
     message: z.string().trim().min(5).max(5000),
+    book_title: z.string().trim().max(255).nullish(),
+    book_genre: z.enum(['novel', 'poetry', 'self_development', 'english']).nullish(),
+    published_before: z.boolean().nullish(),
+    attachment_url: z.string().url().max(255).refine((u) => u.startsWith(`${config.apiPublicUrl}/uploads/manuscripts/`), 'Invalid attachment').nullish(),
   }).refine((b) => b.email || b.phone, { message: 'Email or phone is required', path: ['email'] }), req.body);
-  const [id] = await db('contact_messages').insert({ ...body, email: body.email || null, phone: body.phone || null, subject: body.subject || null });
+  const [id] = await db('contact_messages').insert({
+    ...body, email: body.email || null, phone: body.phone || null, subject: body.subject || null,
+    book_title: body.book_title || null, book_genre: body.book_genre ?? null, published_before: body.published_before ?? null, attachment_url: body.attachment_url ?? null,
+  });
   if (config.mailgun.staffTo) {
     const labels = { request: 'طلب كتاب', publish: 'نشر كتاب', other: 'رسالة' };
     await sendText(config.mailgun.staffTo, `${labels[body.type]} جديد من ${body.name}`,
-      [`النوع: ${labels[body.type]}`, `الاسم: ${body.name}`, `البريد: ${body.email ?? '-'}`, `الهاتف: ${body.phone ?? '-'}`, `الموضوع: ${body.subject ?? '-'}`, '', body.message].join('\n'));
+      [`النوع: ${labels[body.type]}`, `الاسم: ${body.name}`, `البريد: ${body.email ?? '-'}`, `الهاتف: ${body.phone ?? '-'}`, `الموضوع: ${body.subject ?? '-'}`,
+      ...(body.type === 'publish' ? [`عنوان الكتاب: ${body.book_title ?? '-'}`, `النوع: ${body.book_genre ?? '-'}`, `نشر من قبل: ${body.published_before == null ? '-' : body.published_before ? 'نعم' : 'لا'}`, `الملف: ${body.attachment_url ?? '-'}`] : []),
+      '', body.message].join('\n'));
   }
   res.status(201).json({ ok: true, id });
 });
