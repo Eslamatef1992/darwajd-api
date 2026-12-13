@@ -4,6 +4,7 @@ import { logger } from '../lib/logger.js';
 
 /**
  * UPayments API v1 (https://developers.upayments.com/reference).
+ * Base URL: sandbox https://sandboxapi.upayments.com, live https://uapi.upayments.com ("/api/v1" is added here).
  *  - POST /api/v1/charge                    create a payment link
  *  - GET  /api/v1/get-payment-status/{id}   status by track_id
  *  - POST /api/v1/create-refund             refund a captured payment
@@ -90,8 +91,10 @@ export async function createCharge(input: ChargeInput): Promise<{ link: string }
 }
 
 export async function getPaymentStatus(trackId: string): Promise<PaymentStatus> {
-  const data = await call<{ transaction: PaymentStatus }>('GET', `get-payment-status/${encodeURIComponent(trackId)}`);
-  return data.transaction;
+  const data = await call<{ transaction?: PaymentStatus } & PaymentStatus>('GET', `get-payment-status/${encodeURIComponent(trackId)}`);
+  const t = data?.transaction ?? data;
+  // isTerminalStatus can arrive as a string.
+  return { ...t, isTerminalStatus: t?.isTerminalStatus === undefined ? undefined : String(t.isTerminalStatus) !== 'false' };
 }
 
 export async function createRefund(input: {
@@ -108,7 +111,8 @@ export async function createRefund(input: {
     reference: input.reference,
     customerFirstName: input.customerName,
     customerEmail: input.customerEmail,
-    customerMobileNumber: input.customerMobile,
+    // Refund API takes at most 10 characters: send the local Kuwait number without +965.
+    customerMobileNumber: input.customerMobile?.replace(/^\+?965/, '').slice(-10),
     notifyUrl: `${config.apiPublicUrl}/api/payments/upayments/webhook`,
   });
 }
