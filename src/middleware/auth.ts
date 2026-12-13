@@ -11,6 +11,8 @@ export interface AuthUser {
   name: string;
   email: string;
   role: Role;
+  /** GCC country this person sells in at the POS (null = chooses per session). */
+  pos_country?: string | null;
 }
 
 declare global {
@@ -37,7 +39,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     const payload = jwt.verify(token, config.jwtSecret) as jwt.JwtPayload;
     const user = await db('admin_users')
       .where({ id: Number(payload.sub), is_active: true })
-      .first('id', 'name', 'email', 'role');
+      .first('id', 'name', 'email', 'role', 'pos_country');
     if (!user) return next(new HttpError(401, 'unauthenticated', 'Account not found or disabled'));
     req.user = user;
     next();

@@ -24,7 +24,7 @@ authRouter.post('/login', limiter, async (req, res) => {
   }
   if (!user.is_active) throw new HttpError(403, 'account_disabled', 'This account is disabled');
   await db('admin_users').where({ id: user.id }).update({ last_login_at: db.fn.now() });
-  const authUser = { id: user.id, name: user.name, email: user.email, role: user.role };
+  const authUser = { id: user.id, name: user.name, email: user.email, role: user.role, pos_country: user.pos_country ?? null };
   res.json({ token: signToken(authUser), user: authUser });
 });
 

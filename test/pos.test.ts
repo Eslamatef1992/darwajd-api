@@ -105,4 +105,31 @@ describe('POS', () => {
     expect(v.body.status).toBe('cancelled');
     expect((await db('books').where({ id: bookA }).first()).stock).toBe(5);
   });
+
+  it('sells in the session country: own country price, else the KWD price converted, and reports in KWD', async () => {
+    const admin = await createUser('admin');
+    await request(app).put('/api/admin/settings').set(auth(admin)).send({ currency_rates: { SAR: 12.2, AED: 11.95 } }).expect(200);
+    await db('books').where({ id: bookA }).update({ price_sar: '45.000', sale_price_sar: '40.000' });
+    // Assign the cashier to Saudi Arabia: they cannot open a session elsewhere.
+    const cashierRow = await db('admin_users').where({ role: 'sales' }).first();
+    await request(app).put(`/api/admin/users/${cashierRow.id}`).set(auth(admin)).send({ name: 'sales', role: 'sales', is_active: true, pos_country: 'SA' }).expect(200);
+    const wrong = await request(app).post('/api/admin/pos/sessions').set(auth(cashier)).send({ location: 'الرياض', country: 'AE' });
+    expect(wrong.status).toBe(403);
+    const s = await request(app).post('/api/admin/pos/sessions').set(auth(cashier)).send({ location: 'معرض الرياض', opening_float: '100' }).expect(201);
+    expect(s.body).toMatchObject({ country: 'SA', currency: 'SAR', opening_float: '100.000' });
+
+    // bookA: own SAR sale price 40; bookB: KWD sale 1.750 × 12.2 = 21.35 SAR.
+    const sale = await request(app).post('/api/admin/pos/sales').set(auth(cashier)).send({
+      client_id: 'sar-sale-0001', items: [{ book_id: bookA, quantity: 1 }, { book_id: bookB, quantity: 1 }],
+      payments: [{ method: 'cash', amount: '61.35', cash_given: '100' }],
+    });
+    expect(sale.status).toBe(201);
+    expect(sale.body).toMatchObject({ total: '61.350', currency: 'SAR', change_due: '38.650' });
+    const cur = await request(app).get('/api/admin/pos/session/current').set(auth(cashier));
+    expect(cur.body.session).toMatchObject({ currency: 'SAR', expected_cash: '161.350' });
+
+    // The dashboard adds it up in KWD: 61.35 / 12.2 = 5.029
+    const d = await request(app).get('/api/admin/dashboard').set(auth(admin));
+    expect(d.body.today.pos).toBe('5.029');
+  });
 });

@@ -5,11 +5,14 @@ import { db } from '../db/index.js';
 import { conflict, notFound } from '../lib/errors.js';
 import { parse } from '../lib/validate.js';
 import { requireRole } from '../middleware/auth.js';
+import { gccCodes } from '../lib/gcc.js';
 
 export const usersRouter = Router();
 usersRouter.use(requireRole());
 
-const cols = ['id', 'name', 'email', 'role', 'is_active', 'last_login_at', 'created_at'];
+const cols = ['id', 'name', 'email', 'role', 'is_active', 'pos_country', 'last_login_at', 'created_at'];
+/** The GCC country a sales person sells in at the POS (empty = they choose when opening a session). */
+const posCountry = z.enum(gccCodes).nullish();
 
 usersRouter.get('/', async (_req, res) => {
   res.json({ data: await db('admin_users').select(cols).orderBy('id') });
@@ -17,10 +20,10 @@ usersRouter.get('/', async (_req, res) => {
 
 usersRouter.post('/', async (req, res) => {
   const body = parse(
-    z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().toLowerCase(), role: z.enum(['admin', 'editor', 'sales']), password: z.string().min(8) }),
+    z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().toLowerCase(), role: z.enum(['admin', 'editor', 'sales']), password: z.string().min(8), pos_country: posCountry }),
     req.body,
   );
-  const [id] = await db('admin_users').insert({ name: body.name, email: body.email, role: body.role, password_hash: await bcrypt.hash(body.password, 10) });
+  const [id] = await db('admin_users').insert({ name: body.name, email: body.email, role: body.role, pos_country: body.pos_country ?? null, password_hash: await bcrypt.hash(body.password, 10) });
   res.status(201).json(await db('admin_users').where({ id }).first(cols));
 });
 
@@ -37,7 +40,7 @@ async function assertNotLastAdmin(id: number) {
 usersRouter.put('/:id', async (req, res) => {
   const { id } = parse(z.object({ id: z.coerce.number().int() }), req.params);
   const body = parse(
-    z.object({ name: z.string().trim().min(1).max(120), role: z.enum(['admin', 'editor', 'sales']), is_active: z.boolean(), password: z.string().min(8).optional().or(z.literal('')) }),
+    z.object({ name: z.string().trim().min(1).max(120), role: z.enum(['admin', 'editor', 'sales']), is_active: z.boolean(), password: z.string().min(8).optional().or(z.literal('')), pos_country: posCountry }),
     req.body,
   );
   if (body.role !== 'admin' || !body.is_active) await assertNotLastAdmin(id);
@@ -45,6 +48,7 @@ usersRouter.put('/:id', async (req, res) => {
     name: body.name,
     role: body.role,
     is_active: body.is_active,
+    ...(body.pos_country !== undefined ? { pos_country: body.pos_country } : {}),
     ...(body.password ? { password_hash: await bcrypt.hash(body.password, 10) } : {}),
     updated_at: db.fn.now(),
   });
