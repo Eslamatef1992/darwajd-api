@@ -84,4 +84,29 @@ The HTML lives in `src/emails/templates`. Upload or update all of them with `npm
 
 ## Deploying
 
-Not deployed yet. The target server is 187.124.162.239. Typical steps: install Node 22 and MySQL 8, create a database user, fill `.env` with production values (`NODE_ENV=production`, a long `JWT_SECRET`, real URLs), run `npm ci && npm run build && npm run migrate && npm run seed`, then run `npm start` under a process manager (pm2 or systemd) behind nginx with HTTPS. Keep `UPLOAD_DIR` on persistent storage.
+Not deployed yet. Domains (all A records to 187.124.162.239):
+
+| Domain | Serves |
+| --- | --- |
+| `back.darwajd.com` | This API (Node on port 4000 behind nginx) |
+| `admin.darwajd.com` | Admin panel and POS (static build of darwajd-admin) |
+| `www.darwajd.com` | Website |
+
+Production settings are in `.env.production.example`: CORS allows `www`, the apex and `admin`; UPayments returns customers to `https://www.darwajd.com/checkout/result`; the webhook to set in the UPayments dashboard is `https://back.darwajd.com/api/payments/upayments/webhook`; Mailgun reset links point to `https://admin.darwajd.com/reset-password`.
+
+Steps on the server: install Node 22 and MySQL 8, create the `darwajd` database and user, copy `.env.production.example` to `.env` and fill in the secrets, run `npm ci && npm run build && npm run migrate && npm run seed`, then keep `npm start` running with pm2 or systemd. nginx for the API, with HTTPS from Let's Encrypt (`certbot --nginx -d back.darwajd.com`):
+
+```nginx
+server {
+  server_name back.darwajd.com;
+  client_max_body_size 6m;   # cover uploads are up to 5 MB
+  location / {
+    proxy_pass http://127.0.0.1:4000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+Keep `UPLOAD_DIR` on persistent storage and include it, with the database, in backups.
