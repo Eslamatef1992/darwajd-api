@@ -1,3 +1,121 @@
 # Dar Wajd API
 
-Node.js + MySQL backend for the Dar Wajd bookstore.
+Node.js + Express + MySQL backend for the Dar Wajd bookstore. This first version serves the **admin panel** and the **POS for book fairs**, and holds the **UPayments** and **Mailgun** integrations that the website will share.
+
+- Node 20+, Express 5, TypeScript, Knex (migrations and queries), MySQL 8
+- Money is KWD with 3 decimals: stored as `DECIMAL(10,3)`, calculated in integer fils (`src/lib/money.ts`)
+- Times are stored in UTC; Kuwait is UTC+3 (the dashboard groups by Kuwait day)
+
+## Run it locally
+
+```bash
+docker compose up -d          # MySQL 8.4 on :3306 (root / root)
+cp .env.example .env          # then set DB_USER=root, DB_PASSWORD=root, SEED_ADMIN_PASSWORD
+npm install
+npm run migrate               # create tables
+npm run seed                  # first admin user + the 4 shelves
+npm run dev                   # http://localhost:4000/api/health
+```
+
+Tests need the same MySQL server. They create and wipe a separate `darwajd_test` database:
+
+```bash
+npm test
+```
+
+## Roles
+
+| Role | Can use |
+| --- | --- |
+| `admin` | Everything, including settings, staff accounts, refunds, deleting records, voiding POS sales |
+| `editor` | Dashboard, orders, customers, payments, coupons, books, authors, shelves, inventory |
+| `sales` | POS only (sessions, selling, returns) and read-only book lookup |
+
+## API overview
+
+All admin routes are under `/api/admin` and need `Authorization: Bearer <token>` from `POST /api/auth/login`.
+
+| Area | Routes |
+| --- | --- |
+| Auth | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/change-password` |
+| Dashboard | `GET /dashboard` (today vs yesterday, web vs POS, orders by status, low stock, top sellers, 30-day sales) |
+| Orders | `GET /orders` (filters: status, channel, payment method, dates, search), `GET /orders/counts`, `GET /orders/export.csv`, `GET /orders/:id`, `POST /orders/:id/status`, `POST /orders/:id/notes`, `POST /orders/:id/refund` |
+| Payments | `GET /api/payments`, `POST /api/payments/:id/recheck`, `POST /api/payments/upayments/webhook` (public) |
+| Catalogue | `/books` (CRUD, `by-isbn/:isbn` for barcode scans), `/books/:id/stock` (adjust), `/books/:id/stock-movements`, `/authors`, `/categories` |
+| Customers | `GET /customers`, `GET /customers/:id` |
+| Coupons | `/coupons` CRUD with state (active, scheduled, expired, used up) |
+| Settings | `GET/PUT /settings`, `GET /settings/integrations`, `POST /settings/integrations/mailgun/test` |
+| Staff | `/users` CRUD (the last active admin cannot be removed or demoted) |
+| Uploads | `POST /uploads/images` (JPG/PNG/WebP up to 5 MB, served from `/uploads`) |
+| POS | `GET /pos/session/current`, `POST /pos/sessions`, `GET /pos/sessions/:id/summary`, `POST /pos/sessions/:id/close`, `POST /pos/sales`, `GET /pos/sales`, `GET /pos/sales/:id`, `GET /pos/sales/lookup/:number`, `POST /pos/sales/:id/void`, `POST /pos/sales/:id/return`, `GET /pos/customers?phone=` |
+
+Errors always look like `{ "error": { "code": "insufficient_stock", "message": "...", "details": ... } }`.
+
+## How the POS works
+
+- A POS sale is an order with `channel = 'pos'`, numbered `P-1xxxx`, with an `INV-1xxxx` invoice. Stock is shared with the website, so a book sold at a fair is gone online too.
+- A cashier opens a session (fair name + opening cash float), sells, then closes with the counted cash. Expected cash = float + cash sales − cash refunds. The close result flags a difference larger than the `pos_cash_difference_threshold` setting.
+- Card payments go through a separate K-Net terminal; the POS records the terminal reference. Split cash + card is supported.
+- **Offline sales**: the POS device gives every sale a `client_id`. Re-sending the same sale returns the stored one (no duplicates). Sales sent with `offline: true` keep the price the cashier saw and are recorded even if stock went below zero; those orders get `stock_conflict = 1` for review.
+- Returns refund what the customer paid for those copies (after line and order discounts), put the books back in stock, and count against the cashier's open session. Voiding a whole sale is admin-only and only while its session is open.
+
+## UPayments
+
+`src/services/upayments.ts` wraps the v1 API: `POST /api/v1/charge`, `GET /api/v1/get-payment-status/{track_id}`, `POST /api/v1/create-refund`.
+
+- The storefront checkout calls `startUPaymentsCharge(orderId, source)` from `src/services/payments.ts` and redirects to the returned link. `returnUrl`/`cancelUrl` go to `${WEB_URL}/checkout/result`.
+- Set the webhook (notification) URL to `${API_PUBLIC_URL}/api/payments/upayments/webhook`. The webhook is not signed by UPayments, so the API never trusts its body: it re-reads the status from UPayments by `track_id`, and applying a status twice changes nothing.
+- Web orders take stock when they are created (`pending_payment`). A failed payment puts it back and emails the customer; a later successful retry takes it again.
+- Refunds are full or partial from the order screen (admin only).
+- `UPAYMENTS_BASE_URL` defaults to the sandbox. Confirm the production base URL with UPayments before going live.
+
+## Mailgun
+
+`src/services/mailgun.ts` sends stored templates with `t:variables`. When `MAILGUN_API_KEY` is empty, emails are logged instead of sent (dev and tests).
+
+| Template | Sent when |
+| --- | --- |
+| `password-reset` | Admin forgot password (link valid 1 hour) |
+| `order-shipped` | Staff set an order to shipped |
+| `payment-failed` | UPayments reports a final failed payment |
+| `back-in-stock` | Stock goes from 0 to above 0 and the storefront's `back_in_stock_requests` table has waiting emails |
+
+The HTML lives in `src/emails/templates`. Upload or update all of them with `npm run mailgun:templates`.
+
+## Deploying
+
+Not deployed yet. Domains (all A records to 187.124.162.239):
+
+| Domain | Serves |
+| --- | --- |
+| `back.darwajd.com` | This API (Node on port 4000 behind nginx) |
+| `admin.darwajd.com` | Admin panel and POS (static build of darwajd-admin) |
+| `www.darwajd.com` | Website |
+
+Production settings are in `.env.production.example`: CORS allows `www`, the apex and `admin`; UPayments returns customers to `https://www.darwajd.com/checkout/result`; the webhook to set in the UPayments dashboard is `https://back.darwajd.com/api/payments/upayments/webhook`; Mailgun reset links point to `https://admin.darwajd.com/reset-password`.
+
+**The server already runs another website. Nothing here may change it.** Before deploying:
+
+- Look at what is there first: `ls /etc/nginx/sites-enabled/ /etc/nginx/conf.d/`, `sudo nginx -T | grep server_name`, `sudo ss -ltnp` (ports in use), `pm2 ls` / `systemctl list-units --type=service`, and `mysql -e "show databases"`.
+- Add **new** files only (for example `/etc/nginx/sites-available/back.darwajd.com`, symlinked into `sites-enabled`). Never edit or replace the existing site's file or the `default` server block, and don't add `default_server` to ours.
+- Pick a free port for the API. If 4000 is taken, set `PORT` in `.env` and the `proxy_pass` port to the same free number.
+- Use a new MySQL database and user (`darwajd`) with rights on that database only. Don't touch the existing site's databases or the root password.
+- Run `sudo nginx -t` before `sudo systemctl reload nginx` (reload, not restart). Run certbot only for our names (`-d back.darwajd.com`), so the existing site's certificates stay as they are.
+- Use a separate system user and folder (for example `/srv/darwajd`), and a separately named pm2 process (`darwajd-api`).
+
+Steps on the server: install Node 22 and MySQL 8, create the `darwajd` database and user, copy `.env.production.example` to `.env` and fill in the secrets, run `npm ci && npm run build && npm run migrate && npm run seed`, then keep it running with `pm2 start npm --name darwajd-api -- start` (or a systemd unit). nginx for the API, with HTTPS from Let's Encrypt (`certbot --nginx -d back.darwajd.com`):
+
+```nginx
+server {
+  server_name back.darwajd.com;
+  client_max_body_size 6m;   # cover uploads are up to 5 MB
+  location / {
+    proxy_pass http://127.0.0.1:4000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+Keep `UPLOAD_DIR` on persistent storage and include it, with the database, in backups.
