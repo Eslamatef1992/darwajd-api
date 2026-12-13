@@ -91,7 +91,7 @@ export async function applyUPaymentsStatus(trackId: string) {
       order_number: order.number,
       amount: order.total,
       payment_method: methodLabels[status.payment_method ?? ''] ?? status.payment_method ?? '',
-      retry_url: `${config.webUrl}/checkout/retry?order=${order.number}`,
+      retry_url: `${config.webUrl}/checkout/retry?order=${order.number}${order.access_token ? `&token=${order.access_token}` : ''}`,
     });
   }
   return { ok: true as const, orderId: order.id, outcome };

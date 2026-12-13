@@ -31,10 +31,23 @@ export const defaultSettings: StoreSettings = {
   ],
 };
 
+/**
+ * mysql2 already decodes JSON columns, so a string setting (e.g. "1.000" or a URL) arrives as a plain string.
+ * Only strings that still look like JSON text (object, array or quoted string) are parsed again.
+ */
+function parseValue(value: unknown): unknown {
+  if (typeof value !== 'string' || !/^\s*[[{"]/.test(value)) return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 export async function getSettings(): Promise<StoreSettings> {
   const rows = await db('settings').select('key', 'value');
   const out: Record<string, unknown> = { ...defaultSettings };
-  for (const r of rows) out[r.key] = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+  for (const r of rows) out[r.key] = parseValue(r.value);
   return out as unknown as StoreSettings;
 }
 

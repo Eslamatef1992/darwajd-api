@@ -197,3 +197,13 @@ describe('customer accounts', () => {
     expect(list.body.data[0]).toMatchObject({ type: 'publish', status: 'new' });
   });
 });
+
+describe('store settings', () => {
+  beforeEach(resetDb);
+  it('reads string settings saved by the admin panel', async () => {
+    const admin = await createUser('admin');
+    await request(app).put('/api/admin/settings').set(auth(admin)).send({ delivery_fee: '1.500', instagram_url: 'https://instagram.com/darwajd' }).expect(200);
+    const s = await request(app).get('/api/store/settings').expect(200);
+    expect(s.body).toMatchObject({ delivery_fee: '1.500', instagram_url: 'https://instagram.com/darwajd' });
+  });
+});
