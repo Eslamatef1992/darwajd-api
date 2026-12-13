@@ -1,3 +1,87 @@
 # Dar Wajd API
 
-Node.js + MySQL backend for the Dar Wajd bookstore.
+Node.js + Express + MySQL backend for the Dar Wajd bookstore. This first version serves the **admin panel** and the **POS for book fairs**, and holds the **UPayments** and **Mailgun** integrations that the website will share.
+
+- Node 20+, Express 5, TypeScript, Knex (migrations and queries), MySQL 8
+- Money is KWD with 3 decimals: stored as `DECIMAL(10,3)`, calculated in integer fils (`src/lib/money.ts`)
+- Times are stored in UTC; Kuwait is UTC+3 (the dashboard groups by Kuwait day)
+
+## Run it locally
+
+```bash
+docker compose up -d          # MySQL 8.4 on :3306 (root / root)
+cp .env.example .env          # then set DB_USER=root, DB_PASSWORD=root, SEED_ADMIN_PASSWORD
+npm install
+npm run migrate               # create tables
+npm run seed                  # first admin user + the 4 shelves
+npm run dev                   # http://localhost:4000/api/health
+```
+
+Tests need the same MySQL server. They create and wipe a separate `darwajd_test` database:
+
+```bash
+npm test
+```
+
+## Roles
+
+| Role | Can use |
+| --- | --- |
+| `admin` | Everything, including settings, staff accounts, refunds, deleting records, voiding POS sales |
+| `editor` | Dashboard, orders, customers, payments, coupons, books, authors, shelves, inventory |
+| `sales` | POS only (sessions, selling, returns) and read-only book lookup |
+
+## API overview
+
+All admin routes are under `/api/admin` and need `Authorization: Bearer <token>` from `POST /api/auth/login`.
+
+| Area | Routes |
+| --- | --- |
+| Auth | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/change-password` |
+| Dashboard | `GET /dashboard` (today vs yesterday, web vs POS, orders by status, low stock, top sellers, 30-day sales) |
+| Orders | `GET /orders` (filters: status, channel, payment method, dates, search), `GET /orders/counts`, `GET /orders/export.csv`, `GET /orders/:id`, `POST /orders/:id/status`, `POST /orders/:id/notes`, `POST /orders/:id/refund` |
+| Payments | `GET /api/payments`, `POST /api/payments/:id/recheck`, `POST /api/payments/upayments/webhook` (public) |
+| Catalogue | `/books` (CRUD, `by-isbn/:isbn` for barcode scans), `/books/:id/stock` (adjust), `/books/:id/stock-movements`, `/authors`, `/categories` |
+| Customers | `GET /customers`, `GET /customers/:id` |
+| Coupons | `/coupons` CRUD with state (active, scheduled, expired, used up) |
+| Settings | `GET/PUT /settings`, `GET /settings/integrations`, `POST /settings/integrations/mailgun/test` |
+| Staff | `/users` CRUD (the last active admin cannot be removed or demoted) |
+| Uploads | `POST /uploads/images` (JPG/PNG/WebP up to 5 MB, served from `/uploads`) |
+| POS | `GET /pos/session/current`, `POST /pos/sessions`, `GET /pos/sessions/:id/summary`, `POST /pos/sessions/:id/close`, `POST /pos/sales`, `GET /pos/sales`, `GET /pos/sales/:id`, `GET /pos/sales/lookup/:number`, `POST /pos/sales/:id/void`, `POST /pos/sales/:id/return`, `GET /pos/customers?phone=` |
+
+Errors always look like `{ "error": { "code": "insufficient_stock", "message": "...", "details": ... } }`.
+
+## How the POS works
+
+- A POS sale is an order with `channel = 'pos'`, numbered `P-1xxxx`, with an `INV-1xxxx` invoice. Stock is shared with the website, so a book sold at a fair is gone online too.
+- A cashier opens a session (fair name + opening cash float), sells, then closes with the counted cash. Expected cash = float + cash sales − cash refunds. The close result flags a difference larger than the `pos_cash_difference_threshold` setting.
+- Card payments go through a separate K-Net terminal; the POS records the terminal reference. Split cash + card is supported.
+- **Offline sales**: the POS device gives every sale a `client_id`. Re-sending the same sale returns the stored one (no duplicates). Sales sent with `offline: true` keep the price the cashier saw and are recorded even if stock went below zero; those orders get `stock_conflict = 1` for review.
+- Returns refund what the customer paid for those copies (after line and order discounts), put the books back in stock, and count against the cashier's open session. Voiding a whole sale is admin-only and only while its session is open.
+
+## UPayments
+
+`src/services/upayments.ts` wraps the v1 API: `POST /api/v1/charge`, `GET /api/v1/get-payment-status/{track_id}`, `POST /api/v1/create-refund`.
+
+- The storefront checkout calls `startUPaymentsCharge(orderId, source)` from `src/services/payments.ts` and redirects to the returned link. `returnUrl`/`cancelUrl` go to `${WEB_URL}/checkout/result`.
+- Set the webhook (notification) URL to `${API_PUBLIC_URL}/api/payments/upayments/webhook`. The webhook is not signed by UPayments, so the API never trusts its body: it re-reads the status from UPayments by `track_id`, and applying a status twice changes nothing.
+- Web orders take stock when they are created (`pending_payment`). A failed payment puts it back and emails the customer; a later successful retry takes it again.
+- Refunds are full or partial from the order screen (admin only).
+- `UPAYMENTS_BASE_URL` defaults to the sandbox. Confirm the production base URL with UPayments before going live.
+
+## Mailgun
+
+`src/services/mailgun.ts` sends stored templates with `t:variables`. When `MAILGUN_API_KEY` is empty, emails are logged instead of sent (dev and tests).
+
+| Template | Sent when |
+| --- | --- |
+| `password-reset` | Admin forgot password (link valid 1 hour) |
+| `order-shipped` | Staff set an order to shipped |
+| `payment-failed` | UPayments reports a final failed payment |
+| `back-in-stock` | Stock goes from 0 to above 0 and the storefront's `back_in_stock_requests` table has waiting emails |
+
+The HTML lives in `src/emails/templates`. Upload or update all of them with `npm run mailgun:templates`.
+
+## Deploying
+
+Not deployed yet. The target server is 187.124.162.239. Typical steps: install Node 22 and MySQL 8, create a database user, fill `.env` with production values (`NODE_ENV=production`, a long `JWT_SECRET`, real URLs), run `npm ci && npm run build && npm run migrate && npm run seed`, then run `npm start` under a process manager (pm2 or systemd) behind nginx with HTTPS. Keep `UPLOAD_DIR` on persistent storage.

@@ -1,0 +1,50 @@
+import { db } from '../db/index.js';
+
+export interface StoreSettings {
+  store_name: string;
+  delivery_fee: string;
+  free_shipping_threshold: string;
+  whatsapp_number: string;
+  instagram_url: string;
+  default_low_stock_threshold: number;
+  pos_cash_difference_threshold: string;
+  pos_return_days: number;
+  governorates: { name: string; areas: string[] }[];
+}
+
+export const defaultSettings: StoreSettings = {
+  store_name: 'دار وجد',
+  delivery_fee: '1.000',
+  free_shipping_threshold: '15.000',
+  whatsapp_number: '',
+  instagram_url: '',
+  default_low_stock_threshold: 5,
+  pos_cash_difference_threshold: '1.000',
+  pos_return_days: 14,
+  governorates: [
+    { name: 'العاصمة', areas: [] },
+    { name: 'حولي', areas: [] },
+    { name: 'الفروانية', areas: [] },
+    { name: 'الأحمدي', areas: [] },
+    { name: 'الجهراء', areas: [] },
+    { name: 'مبارك الكبير', areas: [] },
+  ],
+};
+
+export async function getSettings(): Promise<StoreSettings> {
+  const rows = await db('settings').select('key', 'value');
+  const out: Record<string, unknown> = { ...defaultSettings };
+  for (const r of rows) out[r.key] = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+  return out as unknown as StoreSettings;
+}
+
+export async function saveSettings(patch: Partial<StoreSettings>) {
+  for (const [key, value] of Object.entries(patch)) {
+    if (!(key in defaultSettings)) continue;
+    await db('settings')
+      .insert({ key, value: JSON.stringify(value), updated_at: db.fn.now() })
+      .onConflict('key')
+      .merge();
+  }
+  return getSettings();
+}
