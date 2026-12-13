@@ -27,6 +27,7 @@ settingsRouter.put('/', requireRole(), async (req, res) => {
       pos_cash_difference_threshold: money,
       pos_return_days: z.coerce.number().int().min(0).max(365),
       governorates: z.array(z.object({ name: z.string().trim().min(1), areas: z.array(z.string().trim().min(1)) })),
+      currency_rates: z.partialRecord(z.enum(['SAR', 'AED', 'QAR', 'BHD', 'OMR']), z.coerce.number().positive()),
     }).partial(),
     req.body,
   );

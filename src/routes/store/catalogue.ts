@@ -19,7 +19,7 @@ const formLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: config.isTest ?
 const publicBookColumns = [
   'b.id', 'b.title_ar', 'b.title_en', 'b.slug', 'b.price', 'b.sale_price', 'b.stock', 'b.low_stock_threshold', 'b.cover_url',
   'b.format', 'b.pages', 'b.isbn', 'b.created_at', 'b.author_id', 'b.category_id',
-  'a.name_ar as author_name', 'a.slug as author_slug', 'c.name_ar as category_name', 'c.slug as category_slug', 'c.shelf_color',
+  'a.name_ar as author_name', 'a.name_en as author_name_en', 'a.slug as author_slug', 'c.name_ar as category_name', 'c.name_en as category_name_en', 'c.slug as category_slug', 'c.shelf_color',
 ];
 
 const ratingCols = (k: Knex) => [
@@ -75,6 +75,7 @@ storeCatalogueRouter.get('/settings', async (_req, res) => {
   res.json({
     store_name: s.store_name, delivery_fee: s.delivery_fee, free_shipping_threshold: s.free_shipping_threshold,
     whatsapp_number: s.whatsapp_number, instagram_url: s.instagram_url, governorates: s.governorates,
+    currency_rates: s.currency_rates ?? null,
   });
 });
 

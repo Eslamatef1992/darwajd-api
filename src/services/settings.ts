@@ -10,6 +10,8 @@ export interface StoreSettings {
   pos_cash_difference_threshold: string;
   pos_return_days: number;
   governorates: { name: string; areas: string[] }[];
+  /** Display-only conversion for GCC visitors: units of each currency per 1 KWD. Orders are charged in KWD. */
+  currency_rates: Record<string, number>;
 }
 
 export const defaultSettings: StoreSettings = {
@@ -29,6 +31,7 @@ export const defaultSettings: StoreSettings = {
     { name: 'الجهراء', areas: [] },
     { name: 'مبارك الكبير', areas: [] },
   ],
+  currency_rates: { SAR: 12.2, AED: 11.95, QAR: 11.85, BHD: 1.225, OMR: 1.255 },
 };
 
 /**
