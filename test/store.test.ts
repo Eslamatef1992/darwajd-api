@@ -8,15 +8,15 @@ import { app, auth, createBook, createUser, resetDb } from './helpers.js';
 const address = { governorate: 'حولي', area: 'السالمية', block: '5', street: '10', house: '3' };
 const customer = { name: 'سارة', email: 'sara@example.com', phone: '99998888' };
 
-function mockGateway(opts: { chargeOk?: boolean; transaction?: Record<string, unknown> } = {}) {
-  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+function mockGateway(opts: { chargeOk?: boolean; charge?: Record<string, unknown> } = {}) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
-    if (url.endsWith('/charge')) {
-      return opts.chargeOk === false
-        ? new Response(JSON.stringify({ status: false, message: 'down' }), { status: 500 })
-        : new Response(JSON.stringify({ status: true, data: { link: 'https://pay.example/abc' } }), { status: 200 });
+    if (url.endsWith('/v2/charges') && init?.method === 'POST') {
+      if (opts.chargeOk === false) return new Response(JSON.stringify({ errors: [{ code: '1', description: 'down' }] }), { status: 500 });
+      const body = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ id: `chg_${body.reference.order.replace('-', '')}`, status: 'INITIATED', transaction: { url: 'https://pay.example/abc' } }), { status: 200 });
     }
-    if (url.includes('get-payment-status')) return new Response(JSON.stringify({ status: true, data: { transaction: opts.transaction } }), { status: 200 });
+    if (url.includes('/v2/charges/')) return new Response(JSON.stringify(opts.charge ?? {}), { status: 200 });
     return new Response('{}', { status: 404 });
   });
 }
@@ -102,14 +102,20 @@ describe('cart and checkout', () => {
       .send({ items: [{ book_id: book, quantity: 2 }], customer, address, payment_method: 'knet' }).expect(201);
     expect(res.body.payment_url).toBe('https://pay.example/abc');
     expect(res.body.order_number).toMatch(/^W-1\d{4}$/);
+    const sent = JSON.parse(String(((globalThis.fetch as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0][1]).body));
+    expect(sent).toMatchObject({ currency: 'KWD', source: { id: 'src_kw.knet' }, reference: { order: res.body.order_number }, customer: { phone: { country_code: '965', number: '99998888' } } });
+    expect(sent.post.url).toMatch(/\/api\/payments\/tap\/webhook$/);
+    expect(sent.redirect.url).toContain(`/checkout/result?order=${res.body.order_number}&token=`);
     expect((await db('books').where({ id: book }).first()).stock).toBe(3);
     const order = await db('orders').where({ number: res.body.order_number }).first();
     expect(order).toMatchObject({ status: 'pending_payment', total: '9.000', customer_phone: '+96599998888' });
 
     await request(app).get(`/api/store/orders/${res.body.order_number}?token=wrong-token-wrong-token-wrong-token-wrong-to`).expect(404);
     vi.restoreAllMocks();
-    mockGateway({ transaction: { result: 'CAPTURED', order_id: res.body.order_number, track_id: 'TR1', payment_method: 'knet', isTerminalStatus: true } });
-    const result = await request(app).get(`/api/store/orders/${res.body.order_number}?token=${res.body.access_token}&track_id=TR1`).expect(200);
+    const chg = `chg_${res.body.order_number.replace('-', '')}`;
+    // Tap's request body: KNET source, order reference, Kuwait phone split, our webhook and return page.
+    mockGateway({ charge: { id: chg, status: 'CAPTURED', metadata: { order_number: res.body.order_number }, source: { payment_method: 'KNET' } } });
+    const result = await request(app).get(`/api/store/orders/${res.body.order_number}?token=${res.body.access_token}&tap_id=${chg}`).expect(200);
     expect(result.body).toMatchObject({ status: 'paid', payment_status: 'paid', can_retry_payment: false });
     expect(result.body.invoice_number).toMatch(/^INV-/);
     expect(result.body.items[0]).toMatchObject({ quantity: 2, unit_price: '4.000' });
@@ -133,8 +139,8 @@ describe('cart and checkout', () => {
     expect(await expireUnpaidOrders(60)).toBe(1);
     expect((await db('books').where({ id: book }).first()).stock).toBe(5);
     vi.restoreAllMocks();
-    mockGateway({ transaction: { result: 'CAPTURED', order_id: res.body.order_number, track_id: 'LATE', isTerminalStatus: true } });
-    await request(app).post('/api/payments/upayments/webhook').send({ track_id: 'LATE' }).expect(200);
+    mockGateway({ charge: { id: `chg_${res.body.order_number.replace('-', '')}`, status: 'CAPTURED', metadata: { order_number: res.body.order_number } } });
+    await request(app).post('/api/payments/tap/webhook').send({ id: `chg_${res.body.order_number.replace('-', '')}` }).expect(200);
     expect((await db('orders').where({ number: res.body.order_number }).first()).status).toBe('paid');
     expect((await db('books').where({ id: book }).first()).stock).toBe(3);
   });
@@ -143,8 +149,8 @@ describe('cart and checkout', () => {
     mockGateway();
     const res = await request(app).post('/api/store/checkout').send({ items: [{ book_id: book, quantity: 1 }], customer, address, payment_method: 'knet' }).expect(201);
     vi.restoreAllMocks();
-    mockGateway({ transaction: { result: 'NOT CAPTURED', order_id: res.body.order_number, track_id: 'TR2', isTerminalStatus: true } });
-    const failed = await request(app).get(`/api/store/orders/${res.body.order_number}?token=${res.body.access_token}&track_id=TR2`).expect(200);
+    mockGateway({ charge: { id: `chg_${res.body.order_number.replace('-', '')}`, status: 'DECLINED', metadata: { order_number: res.body.order_number } } });
+    const failed = await request(app).get(`/api/store/orders/${res.body.order_number}?token=${res.body.access_token}&tap_id=${`chg_${res.body.order_number.replace('-', '')}`}`).expect(200);
     expect(failed.body.status).toBe('payment_failed');
     const retry = await request(app).post(`/api/store/orders/${res.body.order_number}/pay`).send({ token: res.body.access_token, payment_method: 'cc' }).expect(200);
     expect(retry.body.payment_url).toBe('https://pay.example/abc');
@@ -256,5 +262,36 @@ describe('customer emails follow the site language', () => {
     await request(app).post('/api/store/auth/register').send({ name: '<b>x</b>', email: 'x@example.com', password: 'password123' }).expect(201);
     expect(outbox[0].html!).toContain('&lt;b&gt;x&lt;/b&gt;');
     expect(outbox[0].html!).not.toContain('<b>x</b>');
+  });
+});
+
+describe('Tap keys in the admin panel', () => {
+  beforeEach(resetDb);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('stores keys encrypted, never returns them, and only admins can change them', async () => {
+    const admin = await createUser('admin');
+    const editor = await createUser('editor');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const key = String((init?.headers as Record<string, string>).Authorization);
+      return new Response('{}', { status: key.includes('bad') ? 401 : 404 });
+    });
+    expect((await request(app).put('/api/admin/settings/integrations/tap').set(auth(editor)).send({ test_secret_key: 'sk_test_abc12345' })).status).toBe(403);
+    const bad = await request(app).put('/api/admin/settings/integrations/tap').set(auth(admin)).send({ test_secret_key: 'sk_test_bad99999' });
+    expect(bad.body.error.code).toBe('invalid_key');
+    const noLive = await request(app).put('/api/admin/settings/integrations/tap').set(auth(admin)).send({ mode: 'live' });
+    expect(noLive.body.error.code).toBe('missing_key');
+
+    await request(app).put('/api/admin/settings/integrations/tap').set(auth(admin)).send({ mode: 'test', test_secret_key: 'sk_test_abcdef123456' }).expect(200);
+    const row = await db('integration_secrets').where({ name: 'tap' }).first();
+    expect(row.value).not.toContain('sk_test_abcdef123456');
+    const integ = await request(app).get('/api/admin/settings/integrations').set(auth(admin)).expect(200);
+    expect(integ.body.tap).toMatchObject({ configured: true, mode: 'test', test_key: 'sk_test_…3456', live_key: null });
+    expect(JSON.stringify(integ.body)).not.toContain('abcdef123456');
+    expect(JSON.stringify((await request(app).get('/api/admin/settings').set(auth(admin))).body)).not.toContain('sk_test');
+
+    await request(app).put('/api/admin/settings/integrations/tap').set(auth(admin)).send({ live_secret_key: 'sk_live_zzz987654321', mode: 'live' }).expect(200);
+    const after = await request(app).get('/api/admin/settings/integrations').set(auth(admin));
+    expect(after.body.tap).toMatchObject({ mode: 'live', test_key: 'sk_test_…3456', live_key: 'sk_live_…4321' });
   });
 });

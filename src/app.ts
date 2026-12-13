@@ -42,7 +42,7 @@ export function createApp() {
   });
 
   app.use('/api/auth', authRouter);
-  // UPayments webhook is public; everything else under /api/payments requires login (checked in the router).
+  // Tap webhook is public; everything else under /api/payments requires login (checked in the router).
   app.use('/api/payments', paymentsRouter);
 
   // Customer website (public, plus customer accounts with their own tokens).

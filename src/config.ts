@@ -41,8 +41,9 @@ export const config = {
     logoUrl: env('LOGO_URL', ''),
     supportWhatsapp: env('SUPPORT_WHATSAPP', ''),
   },
-  upayments: {
-    apiKey: env('UPAYMENTS_API_KEY', ''),
-    baseUrl: env('UPAYMENTS_BASE_URL', 'https://sandboxapi.upayments.com'),
+  tap: {
+    // Optional: keys are normally entered in Admin > Settings > Payments. This is a fallback.
+    secretKey: env('TAP_SECRET_KEY', ''),
+    baseUrl: env('TAP_BASE_URL', 'https://api.tap.company'),
   },
 };

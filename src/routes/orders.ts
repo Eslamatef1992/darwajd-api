@@ -11,7 +11,7 @@ import type { EmailKind } from '../services/mailgun.js';
 import { sendOrderEmail } from '../services/orderEmails.js';
 import { addEvent, allowedTransitions, getOrderDetail, type OrderStatus } from '../services/orders.js';
 import { moveStock } from '../services/stock.js';
-import { createRefund, getPaymentStatus } from '../services/upayments.js';
+import { createTapRefund } from '../services/tap.js';
 
 export const ordersRouter = Router();
 const staff = requireRole('editor');
@@ -118,7 +118,7 @@ ordersRouter.post('/:id/notes', staff, async (req, res) => {
 });
 
 /**
- * Refund a web order paid through UPayments. Full or partial; a full refund marks the order refunded.
+ * Refund a web order paid online through Tap. Full or partial; a full refund marks the order refunded.
  * restock puts all items back in stock (use when the books came back).
  */
 ordersRouter.post('/:id/refund', requireRole(), async (req, res) => {
@@ -133,32 +133,22 @@ ordersRouter.post('/:id/refund', requireRole(), async (req, res) => {
   const amount = toFils(body.amount);
   const refundable = toFils(order.total) - toFils(order.refunded_total);
   if (amount <= 0 || amount > refundable) throw badRequest('invalid_amount', `Refund must be between 0.001 and ${fromFils(refundable)} KWD`);
-  const payment = await db('payments').where({ order_id: id, provider: 'upayments', status: 'captured' }).orderBy('id', 'desc').first();
-  if (!payment) throw badRequest('no_captured_payment', 'This order has no captured online payment to refund');
+  const payment = await db('payments').where({ order_id: id, provider: 'tap', status: 'captured' }).orderBy('id', 'desc').first();
+  if (!payment?.track_id) throw badRequest('no_captured_payment', 'This order has no captured online payment to refund');
 
-  let refundOrderId = payment.refund_order_id as string | null;
-  if (!refundOrderId && payment.track_id) {
-    const status = await getPaymentStatus(payment.track_id);
-    refundOrderId = status.refund_order_id ?? null;
-    if (refundOrderId) await db('payments').where({ id: payment.id }).update({ refund_order_id: refundOrderId });
-  }
-  if (!refundOrderId) throw badRequest('missing_refund_id', 'UPayments did not return a refund order id for this payment');
-
-  const result = await createRefund({
-    refundOrderId,
+  const result = await createTapRefund({
+    chargeId: payment.track_id,
     amount: fromFils(amount),
+    reason: body.reason || 'Refund requested by customer',
     reference: `${order.number}-R${Date.now()}`,
-    customerName: order.customer_name ?? undefined,
-    customerEmail: order.customer_email ?? undefined,
-    customerMobile: order.customer_phone ?? undefined,
   });
 
   await db.transaction(async (trx) => {
     const newRefunded = toFils(order.refunded_total) + amount;
     const full = newRefunded >= toFils(order.total);
     await trx('refunds').insert({
-      order_id: id, method: 'upayments', amount: fromFils(amount), reason: body.reason ?? null,
-      status: 'done', provider_ref: result.refundOrderId ?? result.refundArn ?? null, raw: JSON.stringify(result), admin_user_id: req.user!.id,
+      order_id: id, method: 'tap', amount: fromFils(amount), reason: body.reason ?? null,
+      status: 'done', provider_ref: result.id ?? null, raw: JSON.stringify(result), admin_user_id: req.user!.id,
     });
     await trx('orders').where({ id }).update({
       refunded_total: fromFils(newRefunded),
@@ -176,7 +166,7 @@ ordersRouter.post('/:id/refund', requireRole(), async (req, res) => {
         await trx('order_items').where({ id: i.id }).update({ returned_quantity: i.quantity });
       }
     }
-    await addEvent(trx, { orderId: id, type: 'refund', from: order.status, to: full ? 'refunded' : order.status, note: `${fromFils(amount)} د.ك عبر UPayments${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
+    await addEvent(trx, { orderId: id, type: 'refund', from: order.status, to: full ? 'refunded' : order.status, note: `${fromFils(amount)} د.ك عبر Tap${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
   });
   await sendOrderEmail(id, 'order-refunded', { amount: fromFils(amount) });
   res.json(await getOrderDetail(id));

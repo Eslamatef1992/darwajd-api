@@ -16,16 +16,16 @@ async function webOrder(bookId: number, over: Record<string, unknown> = {}) {
   return id;
 }
 
-function mockUPayments(transaction: Record<string, unknown>, refund?: Record<string, unknown>) {
+function mockTap(charge: Record<string, unknown>, refund?: Record<string, unknown>) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = String(input);
-    if (url.includes('get-payment-status')) return new Response(JSON.stringify({ status: true, data: { transaction } }), { status: 200 });
-    if (url.includes('create-refund')) return new Response(JSON.stringify({ status: true, data: refund ?? { refundOrderId: 'RF1' } }), { status: 201 });
+    if (url.includes('/v2/charges/')) return new Response(JSON.stringify(charge), { status: 200 });
+    if (url.endsWith('/v2/refunds')) return new Response(JSON.stringify(refund ?? { id: 're_1', status: 'PENDING' }), { status: 200 });
     return new Response('{}', { status: 404 });
   });
 }
 
-describe('web orders, UPayments and Mailgun', () => {
+describe('web orders, Tap and Mailgun', () => {
   let token: string;
   let book: number;
   beforeEach(async () => {
@@ -36,12 +36,17 @@ describe('web orders, UPayments and Mailgun', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('marks an order paid only after confirming the webhook with UPayments', async () => {
+  it('marks an order paid only after confirming the webhook with Tap', async () => {
     const id = await webOrder(book);
     const number = `W-${10000 + id}`;
-    mockUPayments({ result: 'CAPTURED', order_id: number, track_id: 'T1', payment_id: 'P1', refund_order_id: 'RO1', payment_method: 'knet', isTerminalStatus: true });
-    await request(app).post('/api/payments/upayments/webhook').send({ track_id: 'T1', result: 'CAPTURED' }).expect(200);
-    await request(app).post('/api/payments/upayments/webhook').send({ track_id: 'T1' }).expect(200); // retry is harmless
+    // A forged webhook saying CAPTURED is ignored: the charge is fetched from Tap.
+    mockTap({ id: 'chg_T1', status: 'INITIATED', metadata: { order_number: number } });
+    await request(app).post('/api/payments/tap/webhook').send({ id: 'chg_T1', status: 'CAPTURED' }).expect(200);
+    expect((await db('orders').where({ id }).first()).status).toBe('pending_payment');
+    vi.restoreAllMocks();
+    mockTap({ id: 'chg_T1', status: 'CAPTURED', metadata: { order_number: number }, reference: { payment: 'P1' }, source: { payment_method: 'KNET' } });
+    await request(app).post('/api/payments/tap/webhook').send({ id: 'chg_T1', status: 'CAPTURED' }).expect(200);
+    await request(app).post('/api/payments/tap/webhook').send({ id: 'chg_T1' }).expect(200); // retry is harmless
     const o = await request(app).get(`/api/admin/orders/${id}`).set(auth(token));
     expect(o.body).toMatchObject({ status: 'paid', payment_status: 'paid', payment_method: 'knet', invoice_number: `INV-${10000 + id}` });
     expect(o.body.payments).toHaveLength(1);
@@ -54,8 +59,8 @@ describe('web orders, UPayments and Mailgun', () => {
 
   it('releases stock and emails the customer when payment fails', async () => {
     const id = await webOrder(book);
-    mockUPayments({ result: 'NOT CAPTURED', order_id: `W-${10000 + id}`, track_id: 'T2', payment_method: 'knet', isTerminalStatus: true });
-    await request(app).post('/api/payments/upayments/webhook').send({ track_id: 'T2' }).expect(200);
+    mockTap({ id: 'chg_T2', status: 'DECLINED', metadata: { order_number: `W-${10000 + id}` }, source: { payment_method: 'KNET' } });
+    await request(app).post('/api/payments/tap/webhook').send({ id: 'chg_T2' }).expect(200);
     expect((await db('orders').where({ id }).first()).status).toBe('payment_failed');
     expect((await db('books').where({ id: book }).first()).stock).toBe(10);
     const failed = outbox.find((m) => m.template === 'payment-failed');
@@ -83,14 +88,14 @@ describe('web orders, UPayments and Mailgun', () => {
     expect((await db('books').where({ id: book }).first()).stock).toBe(10);
   });
 
-  it('refunds through UPayments and marks a full refund', async () => {
+  it('refunds through Tap and marks a full refund', async () => {
     const id = await webOrder(book, { status: 'delivered', payment_status: 'paid' });
-    await db('payments').insert({ order_id: id, provider: 'upayments', amount: '8.000', status: 'captured', track_id: 'T3', refund_order_id: 'RO3' });
-    const spy = mockUPayments({}, { refundOrderId: 'RF3', refundArn: 'ARN3' });
+    await db('payments').insert({ order_id: id, provider: 'tap', amount: '8.000', status: 'captured', track_id: 'chg_T3' });
+    const spy = mockTap({}, { id: 're_3', status: 'PENDING' });
     const partial = await request(app).post(`/api/admin/orders/${id}/refund`).set(auth(token)).send({ amount: '3', reason: 'نسخة تالفة' });
     expect(partial.body).toMatchObject({ payment_status: 'partially_refunded', refunded_total: '3.000', status: 'delivered' });
     const sent = JSON.parse(String((spy.mock.calls[0][1] as RequestInit).body));
-    expect(sent).toMatchObject({ orderId: 'RO3', totalPrice: 3 });
+    expect(sent).toMatchObject({ charge_id: 'chg_T3', amount: 3, currency: 'KWD' });
     const tooMuch = await request(app).post(`/api/admin/orders/${id}/refund`).set(auth(token)).send({ amount: '6' });
     expect(tooMuch.body.error.code).toBe('invalid_amount');
     const rest = await request(app).post(`/api/admin/orders/${id}/refund`).set(auth(token)).send({ amount: '5' });

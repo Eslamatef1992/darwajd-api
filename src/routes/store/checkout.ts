@@ -15,7 +15,7 @@ import { assertCartOk, quoteCart } from '../../services/cart.js';
 import { asLang, reqLang } from '../../lib/lang.js';
 import { sendText } from '../../services/mailgun.js';
 import { addEvent, assignNumbers } from '../../services/orders.js';
-import { applyUPaymentsStatus, startUPaymentsCharge } from '../../services/payments.js';
+import { applyTapCharge, startOnlinePayment } from '../../services/payments.js';
 import { moveStock } from '../../services/stock.js';
 import { addressBody, publicOrder } from './account.js';
 import { kuwaitPhone } from './auth.js';
@@ -45,8 +45,8 @@ const checkoutBody = z.object({
 });
 
 /**
- * One-page checkout: creates the web order (stock is reserved now), then starts the UPayments charge.
- * The browser is sent to `payment_url`; UPayments returns the customer to /checkout/result.
+ * One-page checkout: creates the web order (stock is reserved now), then starts the Tap charge.
+ * The browser is sent to `payment_url`; Tap returns the customer to /checkout/result?tap_id=...
  */
 checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => {
   const body = parse(checkoutBody, req.body);
@@ -102,12 +102,12 @@ checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => 
 
   const order = await db('orders').where({ id: orderId }).first('number');
   try {
-    const { link } = await startUPaymentsCharge(orderId, body.payment_method, lang);
+    const { link } = await startOnlinePayment(orderId, body.payment_method, lang);
     res.status(201).json({ order_number: order.number, access_token: accessToken, payment_url: link });
   } catch (err) {
     // The gateway could not start: put the books back so they are not stuck in an unpaid order.
     await cancelUnpaid(orderId, 'Payment could not be started');
-    logger.error({ err, orderId }, 'UPayments charge failed at checkout');
+    logger.error({ err, orderId }, 'Tap charge failed at checkout');
     throw err instanceof HttpError ? err : new HttpError(502, 'payment_start_failed', 'Payment could not be started, please try again');
   }
 });
@@ -136,15 +136,17 @@ async function findAccessibleOrder(req: Request, number: string, token?: string)
 }
 
 /**
- * Payment result page. UPayments adds track_id to the return URL; it is re-checked with UPayments
+ * Payment result page. Tap adds tap_id to the return URL; it is re-checked with Tap
  * (never trusted as is), so the page can show the final result even before the webhook arrives.
  */
 checkoutRouter.get('/orders/:number', optionalCustomer, async (req, res) => {
-  const q = parse(z.object({ token: z.string().max(64).optional(), track_id: z.string().max(80).optional() }), req.query);
+  const q = parse(z.object({ token: z.string().max(64).optional(), tap_id: z.string().max(80).optional(), track_id: z.string().max(80).optional() }), req.query);
+  const chargeId = q.tap_id ?? q.track_id;
   const o = await findAccessibleOrder(req, req.params.number as string, q.token);
-  if (q.track_id && ['pending_payment', 'payment_failed'].includes(o.status)) {
+  if (chargeId && ['pending_payment', 'payment_failed'].includes(o.status)) {
     try {
-      await applyUPaymentsStatus(q.track_id);
+      // Only this order's own charges are looked up.
+      if (await db('payments').where({ order_id: o.id, provider: 'tap', track_id: chargeId }).first('id')) await applyTapCharge(chargeId);
     } catch (err) {
       logger.warn({ err, number: req.params.number }, 'Could not re-check payment on return');
     }
@@ -163,7 +165,7 @@ checkoutRouter.post('/orders/:number/pay', limiter, optionalCustomer, async (req
     if (quote.unavailable.length) throw badRequest('cart_changed', 'Some books are no longer available in that quantity', quote.unavailable);
   }
   await db('orders').where({ id: o.id }).update({ payment_source: body.payment_method });
-  const { link } = await startUPaymentsCharge(o.id, body.payment_method, asLang(o.lang));
+  const { link } = await startOnlinePayment(o.id, body.payment_method, asLang(o.lang));
   res.json({ payment_url: link });
 });
 
