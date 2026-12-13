@@ -36,7 +36,7 @@ paymentsRouter.get('/', requireAuth, requireRole('editor'), async (req, res) => 
   );
   const query = db('payments as p')
     .join('orders as o', 'o.id', 'p.order_id')
-    .select('p.id', 'p.provider', 'p.method', 'p.amount', 'p.status', 'p.track_id', 'p.payment_id', 'p.reference', 'p.created_at', 'o.id as order_id', 'o.number as order_number', 'o.channel', 'o.customer_name')
+    .select('p.id', 'p.provider', 'p.method', 'p.amount', 'p.status', 'p.track_id', 'p.payment_id', 'p.reference', 'p.created_at', 'o.id as order_id', 'o.number as order_number', 'o.channel', 'o.customer_name', 'o.currency')
     .orderBy('p.id', 'desc');
   if (q.status) query.where('p.status', q.status);
   if (q.provider) query.where('p.provider', q.provider);

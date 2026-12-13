@@ -31,7 +31,7 @@ const listQuery = pageQuery.extend({
 function listOrdersQuery(q: z.infer<typeof listQuery>) {
   const query = db('orders as o')
     .select(
-      'o.id', 'o.number', 'o.channel', 'o.status', 'o.payment_status', 'o.payment_method', 'o.total',
+      'o.id', 'o.number', 'o.channel', 'o.status', 'o.payment_status', 'o.payment_method', 'o.total', 'o.currency',
       'o.customer_name', 'o.customer_phone', 'o.created_at',
       db.raw('(select coalesce(sum(quantity),0) from order_items i where i.order_id = o.id) as item_count'),
     )
