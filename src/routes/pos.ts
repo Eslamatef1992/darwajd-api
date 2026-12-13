@@ -260,7 +260,7 @@ posRouter.post('/sales', cashiers, async (req, res) => {
       if (r.wentNegative) conflictFlag = true;
     }
     if (conflictFlag) await trx('orders').where({ id }).update({ stock_conflict: true });
-    await addEvent(trx, { orderId: id, type: 'pos_sale', to: 'paid', note: `${session.location}${body.offline ? ' (synced from offline)' : ''}`, adminUserId: req.user!.id });
+    await addEvent(trx, { orderId: id, type: 'pos_sale', to: 'paid', note: `${session.location}${body.offline ? ' (بيع دون اتصال، تمت مزامنته)' : ''}`, adminUserId: req.user!.id });
     return id;
   });
 
@@ -369,7 +369,7 @@ posRouter.post('/sales/:id/return', cashiers, async (req, res) => {
       ...(full ? { status: 'refunded' } : {}),
       updated_at: trx.fn.now(),
     });
-    await addEvent(trx, { orderId: id, type: 'return', from: o.status, to: full ? 'refunded' : o.status, note: `${fromFils(refund)} KWD ${body.method}${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
+    await addEvent(trx, { orderId: id, type: 'return', from: o.status, to: full ? 'refunded' : o.status, note: `${fromFils(refund)} د.ك ${body.method === 'cash' ? 'نقداً' : 'على البطاقة'}${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
   });
   res.json(await getOrderDetail(id));
 });

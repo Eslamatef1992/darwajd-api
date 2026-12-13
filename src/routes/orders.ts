@@ -182,7 +182,7 @@ ordersRouter.post('/:id/refund', requireRole(), async (req, res) => {
         await trx('order_items').where({ id: i.id }).update({ returned_quantity: i.quantity });
       }
     }
-    await addEvent(trx, { orderId: id, type: 'refund', from: order.status, to: full ? 'refunded' : order.status, note: `${fromFils(amount)} KWD${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
+    await addEvent(trx, { orderId: id, type: 'refund', from: order.status, to: full ? 'refunded' : order.status, note: `${fromFils(amount)} د.ك عبر UPayments${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
   });
   res.json(await getOrderDetail(id));
 });
