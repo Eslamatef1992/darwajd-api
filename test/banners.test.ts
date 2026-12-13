@@ -55,8 +55,13 @@ describe('home banners, section toggles and country prices', () => {
     await request(app).put(`/api/admin/books/${created.body.id}`).set(auth(editor)).send({ title_ar: 'كتاب ٢', price: '3.500', status: 'published', price_sar: '1' }).expect(200);
     const row = await db('books').where({ id: created.body.id }).first();
     expect(row).toMatchObject({ title_ar: 'كتاب ٢', price_sar: '45.000' });
+    await request(app).put(`/api/admin/books/${created.body.id}`).set(auth(admin)).send({ title_ar: 'كتاب ٢', price: '3.500', status: 'published', price_sar: '45', sale_price_sar: '50' }).expect(400);
+    await request(app).put(`/api/admin/books/${created.body.id}`).set(auth(admin)).send({ title_ar: 'كتاب ٢', price: '3.500', status: 'published', sale_price_aed: '5' }).expect(400);
+    await request(app).put(`/api/admin/books/${created.body.id}`).set(auth(admin)).send({ title_ar: 'كتاب ٢', price: '3.500', status: 'published', price_sar: '45', sale_price_sar: '39.5', price_omr: '4.5' }).expect(200);
     const pub = await request(app).get(`/api/store/books/${created.body.slug}`).expect(200);
     expect(pub.body.country_prices).toEqual({ SAR: '45.000', OMR: '4.500' });
+    expect(pub.body.country_sale_prices).toEqual({ SAR: '39.500' });
+    expect(pub.body.sale_price_sar).toBeUndefined();
     expect(pub.body.price_sar).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { notFound } from '../lib/errors.js';
+import { badRequest, notFound } from '../lib/errors.js';
 import { fromFils, toFils } from '../lib/money.js';
 import { pageQuery, paginate } from '../lib/pagination.js';
 import { uniqueSlug } from '../lib/slug.js';
@@ -139,10 +139,29 @@ const bookBody = z.object({
   price_qar: countryPrice,
   price_bhd: countryPrice,
   price_omr: countryPrice,
+  sale_price_sar: countryPrice,
+  sale_price_aed: countryPrice,
+  sale_price_qar: countryPrice,
+  sale_price_bhd: countryPrice,
+  sale_price_omr: countryPrice,
 });
 
 /** Per-country prices are set by the admin (super admin) only; other roles keep what is stored. */
-const countryPriceKeys = ['price_sar', 'price_aed', 'price_qar', 'price_bhd', 'price_omr'] as const;
+const countryPriceKeys = ['price_sar', 'price_aed', 'price_qar', 'price_bhd', 'price_omr', 'sale_price_sar', 'sale_price_aed', 'sale_price_qar', 'sale_price_bhd', 'sale_price_omr'] as const;
+const currencies = ['sar', 'aed', 'qar', 'bhd', 'omr'] as const;
+
+/** A country sale price needs that country's regular price and must be below it. */
+function checkCountrySales(body: Record<string, unknown>) {
+  const details = [];
+  for (const c of currencies) {
+    const sale = body[`sale_price_${c}`] as string | null | undefined;
+    if (!sale) continue;
+    const price = body[`price_${c}`] as string | null | undefined;
+    if (!price) details.push({ path: `sale_price_${c}`, message: 'Enter the regular price for this country first' });
+    else if (toFils(sale) >= toFils(price)) details.push({ path: `sale_price_${c}`, message: 'Sale price must be lower than the price' });
+  }
+  if (details.length) throw badRequest('validation_error', 'Check the country prices', details);
+}
 function withoutCountryPrices<T extends Record<string, unknown>>(body: T, role: string | undefined): T {
   if (role === 'admin') return body;
   const out = { ...body };
@@ -214,6 +233,7 @@ catalogueRouter.get('/books/:id', requireRole('editor', 'sales'), async (req, re
 catalogueRouter.post('/books', editors, async (req, res) => {
   const body = parse(bookBody.extend({ stock: z.coerce.number().int().min(0).default(0) }), req.body);
   const { stock, ...rest } = withoutCountryPrices(body, req.user!.role);
+  if (req.user!.role === 'admin') checkCountrySales(rest);
   const slug = await uniqueSlug(body.title_en || body.title_ar, async (s) => !!(await db('books').where({ slug: s }).first()));
   const id = await db.transaction(async (trx) => {
     const [newId] = await trx('books').insert({ ...rest, slug, stock: 0 });
@@ -227,6 +247,7 @@ catalogueRouter.put('/books/:id', editors, async (req, res) => {
   const { id } = parse(idParam, req.params);
   // Stock is never set directly here; use the stock adjustment endpoint so history stays complete.
   const body = withoutCountryPrices(parse(bookBody, req.body), req.user!.role);
+  if (req.user!.role === 'admin') checkCountrySales(body);
   if (!(await db('books').where({ id }).update({ ...body, updated_at: db.fn.now() }))) throw notFound('Book');
   res.json(await db('books').where({ id }).first());
 });

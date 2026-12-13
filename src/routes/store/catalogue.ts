@@ -21,6 +21,7 @@ const publicBookColumns = [
   'b.id', 'b.title_ar', 'b.title_en', 'b.slug', 'b.price', 'b.sale_price', 'b.stock', 'b.low_stock_threshold', 'b.cover_url',
   'b.format', 'b.pages', 'b.isbn', 'b.created_at', 'b.published_year', 'b.author_id', 'b.category_id',
   'b.is_bestseller', 'b.is_new_arrival', 'b.is_offer', 'b.price_sar', 'b.price_aed', 'b.price_qar', 'b.price_bhd', 'b.price_omr',
+  'b.sale_price_sar', 'b.sale_price_aed', 'b.sale_price_qar', 'b.sale_price_bhd', 'b.sale_price_omr',
   'a.name_ar as author_name', 'a.name_en as author_name_en', 'a.slug as author_slug', 'c.name_ar as category_name', 'c.name_en as category_name_en', 'c.slug as category_slug', 'c.shelf_color',
 ];
 
@@ -41,14 +42,21 @@ type BookRow = Record<string, unknown> & { price: string; sale_price: string | n
 const currencyCols = { SAR: 'price_sar', AED: 'price_aed', QAR: 'price_qar', BHD: 'price_bhd', OMR: 'price_omr' } as const;
 
 export function toPublicBook(b: BookRow) {
-  const { stock, low_stock_threshold, price_sar, price_aed, price_qar, price_bhd, price_omr, is_bestseller, is_new_arrival, is_offer, ...rest } = b;
-  void price_sar; void price_aed; void price_qar; void price_bhd; void price_omr;
-  // Regular price in each GCC currency the admin set; the website converts the rest with the currency rates.
+  const { stock, low_stock_threshold, is_bestseller, is_new_arrival, is_offer, ...rest } = b;
+  for (const col of Object.values(currencyCols)) { delete rest[col]; delete rest[`sale_${col}`]; }
+  // Regular and sale price in each GCC currency the admin set; the website converts the rest with the currency rates.
   const country_prices: Record<string, string> = {};
-  for (const [cur, col] of Object.entries(currencyCols)) if (b[col] !== null && b[col] !== undefined) country_prices[cur] = String(b[col]);
+  const country_sale_prices: Record<string, string> = {};
+  for (const [cur, col] of Object.entries(currencyCols)) {
+    if (b[col] === null || b[col] === undefined) continue;
+    country_prices[cur] = String(b[col]);
+    const sale = b[`sale_${col}`];
+    if (sale !== null && sale !== undefined && Number(sale) > 0 && Number(sale) < Number(b[col])) country_sale_prices[cur] = String(sale);
+  }
   return {
     ...rest,
     country_prices,
+    country_sale_prices,
     is_bestseller: Boolean(is_bestseller),
     is_new_arrival: Boolean(is_new_arrival),
     is_offer: Boolean(is_offer),
