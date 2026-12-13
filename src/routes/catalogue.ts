@@ -112,6 +112,9 @@ catalogueRouter.delete('/categories/:id', requireRole(), async (req, res) => {
 
 /* ---------- Books ---------- */
 
+// Empty or zero means "use the KWD price converted with the currency rates".
+const countryPrice = z.preprocess((v) => (v === '' || v === undefined ? null : v), moneyStr.nullable()).transform((v) => (v && toFils(v) > 0 ? v : null)).optional();
+
 const bookBody = z.object({
   title_ar: z.string().trim().min(1).max(255),
   title_en: optionalText(255),
@@ -128,7 +131,24 @@ const bookBody = z.object({
   published_year: z.preprocess((v) => (v === '' ? null : v), z.coerce.number().int().min(1900).max(2100).nullish()),
   description: z.string().max(20000).nullish(),
   status: z.enum(['draft', 'published']).default('draft'),
+  is_bestseller: z.coerce.boolean().default(false),
+  is_new_arrival: z.coerce.boolean().default(false),
+  is_offer: z.coerce.boolean().default(false),
+  price_sar: countryPrice,
+  price_aed: countryPrice,
+  price_qar: countryPrice,
+  price_bhd: countryPrice,
+  price_omr: countryPrice,
 });
+
+/** Per-country prices are set by the admin (super admin) only; other roles keep what is stored. */
+const countryPriceKeys = ['price_sar', 'price_aed', 'price_qar', 'price_bhd', 'price_omr'] as const;
+function withoutCountryPrices<T extends Record<string, unknown>>(body: T, role: string | undefined): T {
+  if (role === 'admin') return body;
+  const out = { ...body };
+  for (const k of countryPriceKeys) delete out[k];
+  return out;
+}
 
 const bookSelect = [
   'b.*',
@@ -193,7 +213,7 @@ catalogueRouter.get('/books/:id', requireRole('editor', 'sales'), async (req, re
 
 catalogueRouter.post('/books', editors, async (req, res) => {
   const body = parse(bookBody.extend({ stock: z.coerce.number().int().min(0).default(0) }), req.body);
-  const { stock, ...rest } = body;
+  const { stock, ...rest } = withoutCountryPrices(body, req.user!.role);
   const slug = await uniqueSlug(body.title_en || body.title_ar, async (s) => !!(await db('books').where({ slug: s }).first()));
   const id = await db.transaction(async (trx) => {
     const [newId] = await trx('books').insert({ ...rest, slug, stock: 0 });
@@ -206,7 +226,7 @@ catalogueRouter.post('/books', editors, async (req, res) => {
 catalogueRouter.put('/books/:id', editors, async (req, res) => {
   const { id } = parse(idParam, req.params);
   // Stock is never set directly here; use the stock adjustment endpoint so history stays complete.
-  const body = parse(bookBody, req.body);
+  const body = withoutCountryPrices(parse(bookBody, req.body), req.user!.role);
   if (!(await db('books').where({ id }).update({ ...body, updated_at: db.fn.now() }))) throw notFound('Book');
   res.json(await db('books').where({ id }).first());
 });

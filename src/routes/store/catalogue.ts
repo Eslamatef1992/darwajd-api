@@ -20,6 +20,7 @@ const formLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: config.isTest ?
 const publicBookColumns = [
   'b.id', 'b.title_ar', 'b.title_en', 'b.slug', 'b.price', 'b.sale_price', 'b.stock', 'b.low_stock_threshold', 'b.cover_url',
   'b.format', 'b.pages', 'b.isbn', 'b.created_at', 'b.published_year', 'b.author_id', 'b.category_id',
+  'b.is_bestseller', 'b.is_new_arrival', 'b.is_offer', 'b.price_sar', 'b.price_aed', 'b.price_qar', 'b.price_bhd', 'b.price_omr',
   'a.name_ar as author_name', 'a.name_en as author_name_en', 'a.slug as author_slug', 'c.name_ar as category_name', 'c.name_en as category_name_en', 'c.slug as category_slug', 'c.shelf_color',
 ];
 
@@ -37,10 +38,20 @@ const toReview = (r: Record<string, unknown>) => ({ ...r, verified: Boolean(Numb
 
 type BookRow = Record<string, unknown> & { price: string; sale_price: string | null; stock: number; low_stock_threshold: number };
 
+const currencyCols = { SAR: 'price_sar', AED: 'price_aed', QAR: 'price_qar', BHD: 'price_bhd', OMR: 'price_omr' } as const;
+
 export function toPublicBook(b: BookRow) {
-  const { stock, low_stock_threshold, ...rest } = b;
+  const { stock, low_stock_threshold, price_sar, price_aed, price_qar, price_bhd, price_omr, is_bestseller, is_new_arrival, is_offer, ...rest } = b;
+  void price_sar; void price_aed; void price_qar; void price_bhd; void price_omr;
+  // Regular price in each GCC currency the admin set; the website converts the rest with the currency rates.
+  const country_prices: Record<string, string> = {};
+  for (const [cur, col] of Object.entries(currencyCols)) if (b[col] !== null && b[col] !== undefined) country_prices[cur] = String(b[col]);
   return {
     ...rest,
+    country_prices,
+    is_bestseller: Boolean(is_bestseller),
+    is_new_arrival: Boolean(is_new_arrival),
+    is_offer: Boolean(is_offer),
     final_price: effectivePrice(b),
     on_sale: effectivePrice(b) !== b.price && b.sale_price !== null,
     stock_status: stock <= 0 ? 'out' : stock <= low_stock_threshold ? 'low' : 'in',
@@ -95,27 +106,61 @@ storeCatalogueRouter.get('/categories', async (_req, res) => {
   res.json(rows.map((r) => ({ ...r, book_count: Number(r.book_count) })));
 });
 
-/** Home page: new arrivals, bestsellers, offers and a few books per shelf. */
+type Flag = 'bestseller' | 'new' | 'offer';
+const flagCol: Record<Flag, string> = { bestseller: 'b.is_bestseller', new: 'b.is_new_arrival', offer: 'b.is_offer' };
+
+/** True once the admin has ticked the toggle on at least one published book; until then sections fill themselves. */
+async function flagInUse(flag: Flag) {
+  return !!(await db('books as b').where('b.status', 'published').where(flagCol[flag], true).first('b.id'));
+}
+
+/** Books for a section: the ones the admin ticked, or (before any are ticked) newest / best selling / on sale. */
+function sectionQuery(flag: Flag, useFlag: boolean) {
+  const q = publishedBooks();
+  if (useFlag) return q.where(flagCol[flag], true).orderBy('b.id', 'desc');
+  if (flag === 'bestseller') return applySort(q, 'bestsellers').where('b.stock', '>', 0);
+  if (flag === 'offer') return q.whereNotNull('b.sale_price').whereRaw('b.sale_price > 0 and b.sale_price < b.price').orderBy('b.id', 'desc');
+  return applySort(q, 'newest');
+}
+
+type BannerRow = Record<string, unknown> & { id: number; book_id: number | null; placement: string };
+
+/** Admin-managed banners, each with its book (if any) in website form. */
+async function activeBanners(placement: 'hero' | 'quote') {
+  const rows: BannerRow[] = await db('banners').where({ placement, active: true }).orderBy('sort_order').orderBy('id');
+  const ids = rows.map((r) => r.book_id).filter((v): v is number => !!v);
+  const books = ids.length ? await publishedBooks().select('b.description').whereIn('b.id', ids) : [];
+  return rows
+    .map((r) => {
+      const book = books.find((x) => x.id === r.book_id);
+      return {
+        id: r.id, eyebrow_ar: r.eyebrow_ar, eyebrow_en: r.eyebrow_en, title_ar: r.title_ar, title_en: r.title_en,
+        text_ar: r.text_ar, text_en: r.text_en, image_url: r.image_url, button_ar: r.button_ar, button_en: r.button_en, link_url: r.link_url,
+        book: book ? { ...toPublicBook(book), description: book.description ?? null } : null,
+      };
+    })
+    // A banner for a book that was unpublished is skipped rather than shown empty.
+    .filter((bn) => bn.book || (!rows.find((r) => r.id === bn.id)!.book_id && bn.title_ar));
+}
+
+/** Home page: admin banners, new arrivals, bestsellers, offers and a few books per shelf. */
 storeCatalogueRouter.get('/home', async (_req, res) => {
-  const [newArrivals, bestsellers, offers, categories] = await Promise.all([
-    applySort(publishedBooks(), 'newest').limit(12),
-    applySort(publishedBooks(), 'bestsellers').where('b.stock', '>', 0).limit(12),
-    publishedBooks().whereNotNull('b.sale_price').whereRaw('b.sale_price > 0 and b.sale_price < b.price').orderBy('b.id', 'desc').limit(12),
+  const [useNew, useBest, useOffer] = await Promise.all([flagInUse('new'), flagInUse('bestseller'), flagInUse('offer')]);
+  const [newArrivals, bestsellers, offers, categories, hero, quote] = await Promise.all([
+    sectionQuery('new', useNew).limit(12),
+    sectionQuery('bestseller', useBest).limit(12),
+    sectionQuery('offer', useOffer).limit(12),
     db('categories').orderBy('sort_order').orderBy('id').select('id', 'name_ar', 'name_en', 'slug', 'shelf_color', 'banner_url'),
+    activeBanners('hero'),
+    activeBanners('quote'),
   ]);
   const shelves = await Promise.all(
     categories.map(async (c) => ({ ...c, books: (await publishedBooks().where('b.category_id', c.id).orderBy('b.id', 'desc').limit(8)).map(toPublicBook) })),
   );
-  // "Book of the week" for the hero: the newest in-stock book with a cover, falling back to the newest book.
-  const featuredRow = (await publishedBooks().select('b.description').where('b.stock', '>', 0).whereNotNull('b.cover_url').orderBy('b.id', 'desc').first())
-    ?? (await publishedBooks().select('b.description').orderBy('b.id', 'desc').first());
-  // Quote banner: a poetry book with a description (its first line is shown as the quote).
-  const spotlightRow = await publishedBooks().select('b.description').where('c.shelf_color', 'poetry').whereNotNull('b.description')
-    .modify((q) => { if (featuredRow) q.whereNot('b.id', featuredRow.id); }).orderBy('b.id', 'desc').first();
-  const withDescription = (b?: BookRow & { description?: string | null }) => (b ? { ...toPublicBook(b), description: b.description ?? null } : null);
   res.json({
-    featured: withDescription(featuredRow),
-    spotlight: withDescription(spotlightRow),
+    // The hero and quote band come only from Admin > Banners; publishing a book no longer changes them.
+    hero_banners: hero,
+    quote_banner: quote[0] ?? null,
     new_arrivals: newArrivals.map(toPublicBook),
     bestsellers: bestsellers.map(toPublicBook),
     offers: offers.map(toPublicBook),
@@ -131,6 +176,7 @@ const listQuery = pageQuery.extend({
   offers: z.coerce.boolean().optional(),
   in_stock: z.coerce.boolean().optional(),
   sort: z.enum(sorts).default('newest'),
+  flag: z.enum(['bestseller', 'new', 'offer']).optional(), // Best selling / New arrival / Offers pages
 });
 
 storeCatalogueRouter.get('/books', async (req, res) => {
@@ -145,6 +191,10 @@ storeCatalogueRouter.get('/books', async (req, res) => {
   if (q.authors) query.whereIn('a.slug', q.authors.split(',').map((s) => s.trim()).filter(Boolean));
   if (q.offers) query.whereNotNull('b.sale_price').whereRaw('b.sale_price > 0 and b.sale_price < b.price');
   if (q.in_stock) query.where('b.stock', '>', 0);
+  if (q.flag) {
+    if (await flagInUse(q.flag)) query.where(flagCol[q.flag], true);
+    else if (q.flag === 'offer') query.whereNotNull('b.sale_price').whereRaw('b.sale_price > 0 and b.sale_price < b.price');
+  }
   applySort(query, q.sort);
   const page = await paginate<BookRow>(query, q);
   res.json({ ...page, data: page.data.map(toPublicBook) });

@@ -19,6 +19,7 @@ import { settingsRouter } from './routes/settings.js';
 import { uploadsRouter } from './routes/uploads.js';
 import { usersRouter } from './routes/users.js';
 import { inboxRouter } from './routes/inbox.js';
+import { bannersRouter } from './routes/banners.js';
 import { accountRouter } from './routes/store/account.js';
 import { storeAuthRouter } from './routes/store/auth.js';
 import { storeCatalogueRouter } from './routes/store/catalogue.js';
@@ -62,6 +63,7 @@ export function createApp() {
   admin.use('/users', usersRouter);
   admin.use('/uploads', uploadsRouter);
   admin.use('/pos', posRouter);
+  admin.use('/banners', bannersRouter);
   admin.use('/', inboxRouter);
   admin.use('/', catalogueRouter);
   app.use('/api/admin', admin);
