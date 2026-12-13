@@ -18,6 +18,11 @@ import { posRouter } from './routes/pos.js';
 import { settingsRouter } from './routes/settings.js';
 import { uploadsRouter } from './routes/uploads.js';
 import { usersRouter } from './routes/users.js';
+import { inboxRouter } from './routes/inbox.js';
+import { accountRouter } from './routes/store/account.js';
+import { storeAuthRouter } from './routes/store/auth.js';
+import { storeCatalogueRouter } from './routes/store/catalogue.js';
+import { checkoutRouter } from './routes/store/checkout.js';
 
 export function createApp() {
   const app = express();
@@ -39,6 +44,14 @@ export function createApp() {
   // UPayments webhook is public; everything else under /api/payments requires login (checked in the router).
   app.use('/api/payments', paymentsRouter);
 
+  // Customer website (public, plus customer accounts with their own tokens).
+  const store = Router();
+  store.use('/auth', storeAuthRouter);
+  store.use('/account', accountRouter);
+  store.use('/', storeCatalogueRouter);
+  store.use('/', checkoutRouter);
+  app.use('/api/store', store);
+
   const admin = Router();
   admin.use(requireAuth);
   admin.use('/dashboard', dashboardRouter);
@@ -49,6 +62,7 @@ export function createApp() {
   admin.use('/users', usersRouter);
   admin.use('/uploads', uploadsRouter);
   admin.use('/pos', posRouter);
+  admin.use('/', inboxRouter);
   admin.use('/', catalogueRouter);
   app.use('/api/admin', admin);
 

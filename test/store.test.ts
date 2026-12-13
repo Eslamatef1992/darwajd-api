@@ -1,0 +1,185 @@
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../src/db/index.js';
+import { outbox } from '../src/services/mailgun.js';
+import { app, auth, createBook, createUser, resetDb } from './helpers.js';
+
+const address = { governorate: 'حولي', area: 'السالمية', block: '5', street: '10', house: '3' };
+const customer = { name: 'سارة', email: 'sara@example.com', phone: '99998888' };
+
+function mockGateway(opts: { chargeOk?: boolean; transaction?: Record<string, unknown> } = {}) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/charge')) {
+      return opts.chargeOk === false
+        ? new Response(JSON.stringify({ status: false, message: 'down' }), { status: 500 })
+        : new Response(JSON.stringify({ status: true, data: { link: 'https://pay.example/abc' } }), { status: 200 });
+    }
+    if (url.includes('get-payment-status')) return new Response(JSON.stringify({ status: true, data: { transaction: opts.transaction } }), { status: 200 });
+    return new Response('{}', { status: 404 });
+  });
+}
+
+async function register(email = 'reader@example.com') {
+  const res = await request(app).post('/api/store/auth/register').send({ name: 'قارئ', email, password: 'password123' }).expect(201);
+  return res.body.token as string;
+}
+
+describe('storefront catalogue', () => {
+  beforeEach(resetDb);
+
+  it('lists only published books with public stock info and sale prices', async () => {
+    const [authorId] = await db('authors').insert({ name_ar: 'كاتب', slug: 'writer' });
+    const [catId] = await db('categories').insert({ name_ar: 'روايات', slug: 'novels' });
+    await createBook({ title_ar: 'منشور', slug: 'pub', price: '5.000', sale_price: '3.750', stock: 2, author_id: authorId, category_id: catId });
+    await createBook({ title_ar: 'مسودة', slug: 'draft', status: 'draft' });
+    const list = await request(app).get('/api/store/books?category=novels').expect(200);
+    expect(list.body.total).toBe(1);
+    expect(list.body.data[0]).toMatchObject({ slug: 'pub', final_price: '3.750', on_sale: true, stock_status: 'low', max_quantity: 2, author_slug: 'writer' });
+    expect(list.body.data[0].stock).toBeUndefined();
+    await request(app).get('/api/store/books/draft').expect(404);
+    const detail = await request(app).get('/api/store/books/pub').expect(200);
+    expect(detail.body.is_favourite).toBe(false);
+    const home = await request(app).get('/api/store/home').expect(200);
+    expect(home.body.offers).toHaveLength(1);
+    expect(home.body.shelves[0].books).toHaveLength(1);
+  });
+
+  it('takes reviews and back-in-stock requests, and emails when the book returns', async () => {
+    const bookId = await createBook({ slug: 'gone', stock: 0 });
+    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4 }).expect(400); // guest needs a name
+    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4, name: 'ضيف', body: 'جميل' }).expect(201);
+    const reviews = await request(app).get('/api/store/books/gone/reviews').expect(200);
+    expect(reviews.body.breakdown[4]).toBe(1);
+    await request(app).post('/api/store/books/gone/notify-me').send({ email: 'Wait@Example.com' }).expect(201);
+    await request(app).post('/api/store/books/gone/notify-me').send({ email: 'wait@example.com' }).expect(201);
+    expect(await db('back_in_stock_requests').count({ n: '*' }).first()).toMatchObject({ n: 1 });
+    outbox.length = 0;
+    const admin = await createUser('admin');
+    await request(app).post(`/api/admin/books/${bookId}/stock`).set(auth(admin)).send({ change: 3, reason: 'restock' }).expect(200);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(outbox.find((m) => m.template === 'back-in-stock')?.to).toBe('wait@example.com');
+  });
+});
+
+describe('cart and checkout', () => {
+  let book: number;
+  beforeEach(async () => {
+    await resetDb();
+    outbox.length = 0;
+    book = await createBook({ slug: 'novel', price: '4.000', stock: 5 });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('quotes from database prices with coupon and free delivery over the threshold', async () => {
+    await db('coupons').insert({ code: 'READ10', type: 'percent', value: '10.000' });
+    const small = await request(app).post('/api/store/cart/quote').send({ items: [{ book_id: book, quantity: 1 }] }).expect(200);
+    expect(small.body).toMatchObject({ subtotal: '4.000', delivery_fee: '1.000', total: '5.000' });
+    const big = await request(app).post('/api/store/cart/quote').send({ items: [{ book_id: book, quantity: 5 }], coupon_code: 'read10' }).expect(200);
+    expect(big.body).toMatchObject({ subtotal: '20.000', discount: '2.000', delivery_fee: '0.000', total: '18.000', coupon: { code: 'READ10', valid: true } });
+    const tooMany = await request(app).post('/api/store/cart/quote').send({ items: [{ book_id: book, quantity: 6 }] }).expect(200);
+    expect(tooMany.body.unavailable[0]).toMatchObject({ reason: 'not_enough_stock', available: 5 });
+    const bad = await request(app).post('/api/store/cart/quote').send({ items: [{ book_id: book, quantity: 1 }], coupon_code: 'NOPE' }).expect(200);
+    expect(bad.body.coupon).toMatchObject({ valid: false, reason: 'invalid' });
+  });
+
+  it('guest checkout reserves stock, returns the payment link, and the result page confirms payment', async () => {
+    mockGateway();
+    const res = await request(app).post('/api/store/checkout')
+      .send({ items: [{ book_id: book, quantity: 2 }], customer, address, payment_method: 'knet' }).expect(201);
+    expect(res.body.payment_url).toBe('https://pay.example/abc');
+    expect(res.body.order_number).toMatch(/^W-1\d{4}$/);
+    expect((await db('books').where({ id: book }).first()).stock).toBe(3);
+    const order = await db('orders').where({ number: res.body.order_number }).first();
+    expect(order).toMatchObject({ status: 'pending_payment', total: '9.000', customer_phone: '+96599998888' });
+
+    await request(app).get(`/api/store/orders/${res.body.order_number}?token=wrong-token-wrong-token-wrong-token-wrong-to`).expect(404);
+    vi.restoreAllMocks();
+    mockGateway({ transaction: { result: 'CAPTURED', order_id: res.body.order_number, track_id: 'TR1', payment_method: 'knet', isTerminalStatus: true } });
+    const result = await request(app).get(`/api/store/orders/${res.body.order_number}?token=${res.body.access_token}&track_id=TR1`).expect(200);
+    expect(result.body).toMatchObject({ status: 'paid', payment_status: 'paid', can_retry_payment: false });
+    expect(result.body.invoice_number).toMatch(/^INV-/);
+    expect(result.body.items[0]).toMatchObject({ quantity: 2, unit_price: '4.000' });
+  });
+
+  it('refuses a cart that has changed and puts stock back when the gateway fails', async () => {
+    mockGateway();
+    const short = await request(app).post('/api/store/checkout').send({ items: [{ book_id: book, quantity: 9 }], customer, address, payment_method: 'knet' });
+    expect(short.body.error.code).toBe('cart_changed');
+    vi.restoreAllMocks();
+    mockGateway({ chargeOk: false });
+    await request(app).post('/api/store/checkout').send({ items: [{ book_id: book, quantity: 2 }], customer, address, payment_method: 'cc' }).expect(502);
+    expect((await db('books').where({ id: book }).first()).stock).toBe(5);
+    expect((await db('orders').first()).status).toBe('cancelled');
+  });
+
+  it('lets a failed payment be retried with another method', async () => {
+    mockGateway();
+    const res = await request(app).post('/api/store/checkout').send({ items: [{ book_id: book, quantity: 1 }], customer, address, payment_method: 'knet' }).expect(201);
+    vi.restoreAllMocks();
+    mockGateway({ transaction: { result: 'NOT CAPTURED', order_id: res.body.order_number, track_id: 'TR2', isTerminalStatus: true } });
+    const failed = await request(app).get(`/api/store/orders/${res.body.order_number}?token=${res.body.access_token}&track_id=TR2`).expect(200);
+    expect(failed.body.status).toBe('payment_failed');
+    const retry = await request(app).post(`/api/store/orders/${res.body.order_number}/pay`).send({ token: res.body.access_token, payment_method: 'cc' }).expect(200);
+    expect(retry.body.payment_url).toBe('https://pay.example/abc');
+  });
+});
+
+describe('customer accounts', () => {
+  beforeEach(resetDb);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('customer tokens are not accepted by the admin API', async () => {
+    await createUser('admin'); // admin id 1
+    const token = await register(); // customer id 1
+    await request(app).get('/api/admin/orders').set(auth(token)).expect(401);
+    await request(app).get('/api/store/account/orders').set(auth(token)).expect(200);
+  });
+
+  it('registering attaches earlier guest orders, and unpaid orders can be cancelled', async () => {
+    const book = await createBook({ stock: 4 });
+    mockGateway();
+    const res = await request(app).post('/api/store/checkout')
+      .send({ items: [{ book_id: book, quantity: 1 }], customer: { ...customer, email: 'reader@example.com' }, address, payment_method: 'knet' }).expect(201);
+    const token = await register('reader@example.com');
+    const orders = await request(app).get('/api/store/account/orders').set(auth(token)).expect(200);
+    expect(orders.body.data).toHaveLength(1);
+    expect(orders.body.counts.current).toBe(1);
+    await request(app).post(`/api/store/account/orders/${res.body.order_number}/cancel`).set(auth(token)).expect(200);
+    expect((await db('books').where({ id: book }).first()).stock).toBe(4);
+    await request(app).post('/api/store/auth/register').send({ name: 'x y', email: 'reader@example.com', password: 'password123' }).expect(409);
+  });
+
+  it('manages addresses, favourites, follows and password reset', async () => {
+    const token = await register();
+    const a1 = await request(app).post('/api/store/account/addresses').set(auth(token)).send(address).expect(201);
+    expect(a1.body.is_default).toBeTruthy();
+    const a2 = await request(app).post('/api/store/account/addresses').set(auth(token)).send({ ...address, is_default: true }).expect(201);
+    await request(app).delete(`/api/store/account/addresses/${a2.body.id}`).set(auth(token)).expect(200);
+    expect((await db('addresses').where({ id: a1.body.id }).first()).is_default).toBeTruthy();
+
+    const book = await createBook({ slug: 'fav' });
+    await request(app).put(`/api/store/account/favourites/${book}`).set(auth(token)).expect(200);
+    expect((await request(app).get('/api/store/books/fav').set(auth(token))).body.is_favourite).toBe(true);
+
+    await db('authors').insert({ name_ar: 'كاتب', slug: 'w' });
+    await request(app).post('/api/store/authors/w/follow').set(auth(token)).send({}).expect(201);
+    expect((await request(app).get('/api/store/account/follows').set(auth(token))).body).toHaveLength(1);
+    expect((await request(app).get('/api/store/authors/w').set(auth(token))).body).toMatchObject({ is_following: true, follower_count: 1 });
+
+    outbox.length = 0;
+    await request(app).post('/api/store/auth/forgot-password').send({ email: 'reader@example.com' }).expect(200);
+    const url = String(outbox[0].variables?.reset_url);
+    expect(url).toContain('/reset-password?token=');
+    await request(app).post('/api/store/auth/reset-password').send({ token: url.split('token=')[1], password: 'newpassword1' }).expect(200);
+    await request(app).post('/api/store/auth/login').send({ email: 'reader@example.com', password: 'newpassword1' }).expect(200);
+  });
+
+  it('stores contact messages for staff', async () => {
+    await request(app).post('/api/store/contact').send({ type: 'publish', name: 'كاتب جديد', message: 'أود نشر روايتي' }).expect(400);
+    await request(app).post('/api/store/contact').send({ type: 'publish', name: 'كاتب جديد', phone: '99990000', message: 'أود نشر روايتي' }).expect(201);
+    const admin = await createUser('editor');
+    const list = await request(app).get('/api/admin/contact-messages').set(auth(admin)).expect(200);
+    expect(list.body.data[0]).toMatchObject({ type: 'publish', status: 'new' });
+  });
+});

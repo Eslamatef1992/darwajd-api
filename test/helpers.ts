@@ -7,7 +7,7 @@ export const app = createApp();
 
 export async function resetDb() {
   await db.raw('set foreign_key_checks = 0');
-  for (const t of ['settings', 'refunds', 'payments', 'order_events', 'order_items', 'orders', 'pos_sessions', 'coupons', 'stock_movements', 'books', 'categories', 'authors', 'addresses', 'customers', 'password_resets', 'admin_users']) {
+  for (const t of ['contact_messages', 'back_in_stock_requests', 'author_follows', 'favourites', 'reviews', 'customer_password_resets', 'settings', 'refunds', 'payments', 'order_events', 'order_items', 'orders', 'pos_sessions', 'coupons', 'stock_movements', 'books', 'categories', 'authors', 'addresses', 'customers', 'password_resets', 'admin_users']) {
     await db(t).truncate();
   }
   await db.raw('set foreign_key_checks = 1');

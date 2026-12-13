@@ -49,6 +49,20 @@ All admin routes are under `/api/admin` and need `Authorization: Bearer <token>`
 | Uploads | `POST /uploads/images` (JPG/PNG/WebP up to 5 MB, served from `/uploads`) |
 | POS | `GET /pos/session/current`, `POST /pos/sessions`, `GET /pos/sessions/:id/summary`, `POST /pos/sessions/:id/close`, `POST /pos/sales`, `GET /pos/sales`, `GET /pos/sales/:id`, `GET /pos/sales/lookup/:number`, `POST /pos/sales/:id/void`, `POST /pos/sales/:id/return`, `GET /pos/customers?phone=` |
 
+### Website (storefront) routes
+
+Public routes are under `/api/store`. Customer accounts use their own tokens from `/api/store/auth/login` (signed with a different key, so they never work on the admin API).
+
+| Area | Routes |
+| --- | --- |
+| Catalogue | `GET /settings`, `GET /home`, `GET /categories`, `GET /categories/:slug/authors`, `GET /books` (search, category, author(s), offers, in_stock, sort: newest, bestsellers, price_asc, price_desc, title, rating), `GET /books/:slug`, `GET/POST /books/:slug/reviews`, `POST /books/:slug/notify-me`, `GET /authors`, `GET /authors/:slug`, `POST /authors/:slug/follow`, `GET /search/suggest` |
+| Cart and checkout | `POST /cart/quote` (database prices, stock, coupon, delivery), `POST /checkout` (creates the order, reserves stock, returns the UPayments `payment_url` and a guest `access_token`), `GET /orders/:number?token=&track_id=` (result page; re-checks UPayments), `POST /orders/:number/pay` (retry) |
+| Customer auth | `POST /auth/register`, `POST /auth/login`, `GET/PUT /auth/me`, `POST /auth/change-password`, `POST /auth/forgot-password`, `POST /auth/reset-password` |
+| Account | `GET /account/orders` (tabs current, completed, cancelled), `GET /account/orders/:number`, `POST /account/orders/:number/cancel` (unpaid only), `/account/addresses` CRUD, `/account/favourites`, `/account/follows`, `/account/reviews` |
+| Contact | `POST /contact` (request, publish, other; emails `MAIL_STAFF_TO`) |
+
+Admin additions: `GET/PATCH /api/admin/reviews`, `GET/PATCH /api/admin/contact-messages`, `GET /api/admin/back-in-stock`.
+
 Errors always look like `{ "error": { "code": "insufficient_stock", "message": "...", "details": ... } }`.
 
 ## How the POS works
