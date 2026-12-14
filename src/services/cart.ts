@@ -57,13 +57,34 @@ export function couponTiers(c: { tiers?: unknown }): CouponTier[] | null {
 }
 
 /** Checks a coupon against the cart subtotal. Returns the discount in fils, or a reason it cannot be used. */
-export async function checkCoupon(code: string, subtotal: number, trx: Trx | typeof db = db) {
+/** Orders that count when deciding whether a customer is new (failed and cancelled attempts do not). */
+export async function hasOrders(customerId: number, trx: Trx | typeof db = db) {
+  return !!(await trx('orders').where({ customer_id: customerId }).whereNotIn('status', ['cancelled', 'payment_failed']).first('id'));
+}
+
+/** The coupon sent to new sign-ups: the newest active, in-date, not used-up new-customer coupon. */
+export async function welcomeCoupon(trx: Trx | typeof db = db) {
+  const now = new Date();
+  return trx('coupons')
+    .where({ audience: 'new_customers', is_active: true })
+    .where((q) => q.whereNull('starts_at').orWhere('starts_at', '<=', now))
+    .where((q) => q.whereNull('ends_at').orWhere('ends_at', '>=', now))
+    .where((q) => q.whereNull('usage_limit').orWhereRaw('used_count < usage_limit'))
+    .orderBy('id', 'desc')
+    .first();
+}
+
+export async function checkCoupon(code: string, subtotal: number, trx: Trx | typeof db = db, customerId?: number | null) {
   const c = await trx('coupons').where({ code: code.trim().toUpperCase() }).first();
   const now = new Date();
   if (!c || !c.is_active) return { ok: false as const, reason: 'invalid' };
   if (c.starts_at && new Date(c.starts_at) > now) return { ok: false as const, reason: 'not_started' };
   if (c.ends_at && new Date(c.ends_at) < now) return { ok: false as const, reason: 'expired' };
   if (c.usage_limit && c.used_count >= c.usage_limit) return { ok: false as const, reason: 'used_up' };
+  if (c.audience === 'new_customers') {
+    if (!customerId) return { ok: false as const, reason: 'login_required' };
+    if (await hasOrders(customerId, trx)) return { ok: false as const, reason: 'not_new_customer' };
+  }
   const tiers = couponTiers(c);
   const minOrder = tiers ? toFils(tiers[0].min_order) : toFils(c.min_order);
   if (subtotal < minOrder) return { ok: false as const, reason: 'min_order', minOrder: fromFils(minOrder), coupon: c, tiers };
@@ -79,7 +100,7 @@ export async function checkCoupon(code: string, subtotal: number, trx: Trx | typ
  * Prices a cart from the database (the browser's prices are never trusted).
  * Quantities are merged per book; books that are missing or short on stock are listed in `unavailable`.
  */
-export async function quoteCart(items: CartInputItem[], couponCode?: string | null, trx: Trx | typeof db = db, address?: { governorate?: string | null; area?: string | null } | null): Promise<Quote> {
+export async function quoteCart(items: CartInputItem[], couponCode?: string | null, trx: Trx | typeof db = db, address?: { governorate?: string | null; area?: string | null } | null, customerId?: number | null): Promise<Quote> {
   const merged = new Map<number, number>();
   for (const i of items) merged.set(i.book_id, (merged.get(i.book_id) ?? 0) + i.quantity);
   const ids = [...merged.keys()];
@@ -111,7 +132,7 @@ export async function quoteCart(items: CartInputItem[], couponCode?: string | nu
   let discount = 0;
   let coupon: Quote['coupon'] = null;
   if (couponCode?.trim()) {
-    const r = await checkCoupon(couponCode, subtotal, trx);
+    const r = await checkCoupon(couponCode, subtotal, trx, customerId);
     if (r.ok) {
       coupon = { code: r.coupon.code, valid: true, type: r.coupon.type };
       if (r.tiers) {

@@ -32,6 +32,8 @@ const couponBody = z
     ends_at: optDate,
     is_active: z.boolean().default(true),
     tiers: tiersField,
+    /** new_customers: signed-in customers with no orders yet; also emailed to everyone who signs up. */
+    audience: z.enum(['all', 'new_customers']).default('all'),
   })
   .transform((c) => {
     // With tiers, value/min_order mirror the first tier so lists and older clients still read sensibly.

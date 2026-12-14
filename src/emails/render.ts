@@ -25,7 +25,18 @@ export interface EmailItem {
   line_total?: string | number;
 }
 
+export interface EmailCoupon {
+  code: string;
+  type: 'percent' | 'fixed';
+  value: string | number;
+  min_order?: string | number | null;
+  tiers?: { min_order: string | number; value: string | number }[] | null;
+  ends_at?: string | Date | null;
+}
+
 export type EmailVars = {
+  /** Welcome email: the new-customer coupon. */
+  coupon?: EmailCoupon | null;
   name?: string | null;
   order_number?: string;
   amount?: string | number;
@@ -88,6 +99,29 @@ interface Copy {
   showItems?: boolean;
   showTotals?: boolean;
   showAddress?: boolean;
+  /** A coupon code shown in a dashed box. */
+  code?: string;
+}
+
+const off = (c: Pick<EmailCoupon, 'type'>, v: string | number, lang: Lang) => (c.type === 'percent' ? `${Number(v)}%` : money(v, lang));
+
+/** Welcome-gift lines: the discount (or its spend tiers), minimum order and end date. */
+function couponLines(c: EmailCoupon, lang: Lang): string[] {
+  const ar = lang === 'ar';
+  const lines: string[] = [];
+  if (c.tiers?.length) {
+    lines.push(ar ? 'هديتك للطلب الأول: كود خصم يزيد كلما زادت قيمة طلبك:' : 'A gift for your first order: a discount that grows with your order:');
+    lines.push(c.tiers.map((t) => (ar ? `خصم ${off(c, t.value, lang)} عند طلب من ${money(t.min_order, lang)}` : `${off(c, t.value, lang)} off from ${money(t.min_order, lang)}`)).join(ar ? ' · ' : ' · '));
+  } else {
+    const min = Number(c.min_order ?? 0) > 0 ? (ar ? ` عند طلب من ${money(c.min_order, lang)}` : ` on orders from ${money(c.min_order, lang)}`) : '';
+    lines.push(ar ? `هديتك للطلب الأول: خصم ${off(c, c.value, lang)}${min}. استخدم الكود عند الدفع وأنت مسجّل الدخول.` : `A gift for your first order: ${off(c, c.value, lang)} off${min}. Use the code at checkout while signed in.`);
+  }
+  if (c.tiers?.length) lines.push(ar ? 'استخدم الكود عند الدفع وأنت مسجّل الدخول.' : 'Use the code at checkout while signed in.');
+  if (c.ends_at) {
+    const d = new Date(c.ends_at).toISOString().slice(0, 10);
+    lines.push(ar ? `صالح حتى ${d}.` : `Valid until ${d}.`);
+  }
+  return lines;
 }
 
 /** The words of each email, per language. Values are escaped where they are put into HTML. */
@@ -108,6 +142,7 @@ function copy(kind: EmailKind, v: EmailVars, lang: Lang, urls: Record<string, st
             ? 'سعداء بانضمامك إلينا. من حسابك تتابع طلباتك، وتحفظ عناوينك، وتصلك أخبار إصداراتنا الجديدة أولاً بأول.'
             : "We're glad you joined us. From your account you can track your orders, save your addresses and hear about our new releases first.",
         ],
+        ...(v.coupon ? { body: [hi, ar ? 'سعداء بانضمامك إلينا. من حسابك تتابع طلباتك، وتحفظ عناوينك، وتصلك أخبار إصداراتنا الجديدة أولاً بأول.' : "We're glad you joined us. From your account you can track your orders, save your addresses and hear about our new releases first.", ...couponLines(v.coupon, lang)], code: v.coupon.code } : {}),
         button: { label: ar ? 'تصفّح الكتب' : 'Browse books', url: urls.books_url },
       };
     case 'password-reset':
@@ -236,6 +271,9 @@ function section(c: Copy, v: EmailVars, lang: Lang): string {
   let html = `<div dir="${dir}" lang="${lang}" style="text-align:${align};font-family:${font};">`;
   html += `<h1 style="margin:0 0 18px;font-size:24px;line-height:1.4;color:${C.navy};font-weight:700;">${esc(c.heading)}</h1>`;
   html += c.body.map(p).join('');
+  if (c.code) {
+    html += `<div style="margin:4px 0 18px;padding:14px;border:2px dashed ${C.blue};border-radius:12px;background:${C.paper};text-align:center;font-family:'Courier New',monospace;font-size:24px;font-weight:700;letter-spacing:3px;color:${C.navy};" dir="ltr">${esc(c.code)}</div>`;
+  }
 
   if (c.showItems && v.items?.length) {
     html += `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:8px 0 16px;border-top:1px solid ${C.line};">`;
@@ -297,7 +335,7 @@ export function renderEmail(kind: EmailKind, vars: EmailVars, lang: Lang): Rende
 <div><a href="${esc(web)}" style="color:${C.cream};text-decoration:none;">${esc(web.replace(/^https?:\/\//, ''))}</a></div>
 </td></tr></table></td></tr></table></body></html>`;
 
-  const textOf = (c: Copy) => [c.heading, '', ...c.body, ...(c.button?.url ? ['', `${c.button.label}: ${c.button.url}`] : []), ...(c.note ? ['', c.note] : [])].join('\n');
+  const textOf = (c: Copy) => [c.heading, '', ...c.body, ...(c.code ? ['', c.code] : []), ...(c.button?.url ? ['', `${c.button.label}: ${c.button.url}`] : []), ...(c.note ? ['', c.note] : [])].join('\n');
   return {
     subject: `${first.subject} | ${second.subject}`,
     html,

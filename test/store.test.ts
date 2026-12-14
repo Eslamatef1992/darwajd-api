@@ -122,6 +122,33 @@ describe('cart and checkout', () => {
       .expect((r) => expect(r.body.tiers).toBeNull());
   });
 
+  it('new-customer coupon: emailed on sign-up, needs a signed-in customer with no orders, once each', async () => {
+    const admin = await createUser('admin');
+    await request(app).post('/api/admin/coupons').set(auth(admin))
+      .send({ code: 'WELCOME10', type: 'percent', value: '10', audience: 'new_customers' }).expect(201)
+      .expect((r) => expect(r.body.audience).toBe('new_customers'));
+    const token = await register('new@example.com');
+    const welcome = outbox.find((m) => m.to === 'new@example.com' && m.template === 'welcome')!;
+    expect(welcome.html).toContain('WELCOME10');
+    expect(welcome.text).toContain('10%');
+
+    const quote = (h: Record<string, string> = {}) => request(app).post('/api/store/cart/quote').set(h)
+      .send({ items: [{ book_id: book, quantity: 1 }], coupon_code: 'WELCOME10' }).expect(200);
+    expect((await quote()).body.coupon).toMatchObject({ valid: false, reason: 'login_required' });
+    expect((await quote({ Authorization: `Bearer ${token}` })).body).toMatchObject({ discount: '0.400', coupon: { valid: true } });
+
+    mockGateway();
+    await request(app).post('/api/store/checkout').set({ Authorization: `Bearer ${token}` })
+      .send({ items: [{ book_id: book, quantity: 1 }], coupon_code: 'WELCOME10', customer, address, payment_method: 'knet' }).expect(201);
+    // Second order: no longer a new customer.
+    expect((await quote({ Authorization: `Bearer ${token}` })).body.coupon).toMatchObject({ valid: false, reason: 'not_new_customer' });
+
+    // An inactive new-customer coupon is not emailed.
+    await db('coupons').update({ is_active: false });
+    await register('later@example.com');
+    expect(outbox.find((m) => m.to === 'later@example.com' && m.template === 'welcome')!.html).not.toContain('WELCOME10');
+  });
+
   it('charges the delivery fee of the chosen area, else its governorate, else the default', async () => {
     const admin = await createUser('admin');
     await request(app).put('/api/admin/settings').set(auth(admin))

@@ -29,9 +29,9 @@ const cartItems = z.array(z.object({ book_id: z.coerce.number().int().positive()
 const paymentMethod = z.enum(['knet', 'cc', 'apple-pay', 'google-pay']);
 
 /** Prices the cart from the database, with stock checks, coupon and delivery fee. */
-checkoutRouter.post('/cart/quote', async (req, res) => {
+checkoutRouter.post('/cart/quote', optionalCustomer, async (req, res) => {
   const body = parse(z.object({ items: cartItems, coupon_code: z.string().trim().max(40).nullish(), governorate: z.string().trim().max(80).nullish(), area: z.string().trim().max(80).nullish() }), req.body);
-  res.json(await quoteCart(body.items, body.coupon_code, db, { governorate: body.governorate, area: body.area }));
+  res.json(await quoteCart(body.items, body.coupon_code, db, { governorate: body.governorate, area: body.area }, req.customer?.id));
 });
 
 const checkoutBody = z.object({
@@ -80,7 +80,7 @@ checkoutRouter.post('/checkout', limiter, optionalCustomer, async (req, res) => 
       }
     }
 
-    const quote = await quoteCart(body.items, body.coupon_code, trx, address as { governorate?: string; area?: string });
+    const quote = await quoteCart(body.items, body.coupon_code, trx, address as { governorate?: string; area?: string }, req.customer?.id);
     assertCartOk(quote);
 
     const [id] = await trx('orders').insert({
