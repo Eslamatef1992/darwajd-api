@@ -60,6 +60,8 @@ describe('book form edge cases', () => {
     expect(b.body.isbn).toBeNull();
     const u = await request(app).put(`/api/admin/books/${b.body.id}`).set(auth(token)).send({ title_ar: 'س', price: '2.000', sale_price: '0' });
     expect(u.body.sale_price).toBeNull();
+    const x = await request(app).put(`/api/admin/books/${b.body.id}`).set(auth(token)).send({ title_ar: 'س', price: '2.000', sample_page_1_url: 'https://a/1.jpg', sample_page_2_url: '', quote_ar: ' سطر ', language: 'العربية' });
+    expect(x.body).toMatchObject({ sample_page_1_url: 'https://a/1.jpg', sample_page_2_url: null, quote_ar: 'سطر', language: 'العربية' });
     const s = await request(app).put(`/api/admin/books/${b.body.id}`).set(auth(token)).send({ title_ar: 'س', price: '2.000', sale_price: '1.5' });
     expect(s.body.sale_price).toBe('1.500');
   });

@@ -41,6 +41,12 @@ describe('storefront catalogue', () => {
     await request(app).get('/api/store/books/draft').expect(404);
     const detail = await request(app).get('/api/store/books/pub').expect(200);
     expect(detail.body.is_favourite).toBe(false);
+    expect(detail.body).toMatchObject({ sample_page_1_url: null, quote_ar: null, tags: [] });
+    await db('books').where({ slug: 'pub' }).update({ sample_page_1_url: 'https://x/p1.jpg', quote_ar: 'سطر', publisher: 'وجد', tags: 'أدب كويتي، هدية' });
+    const rich = await request(app).get('/api/store/books/pub').expect(200);
+    expect(rich.body).toMatchObject({ sample_page_1_url: 'https://x/p1.jpg', sample_page_2_url: null, quote_ar: 'سطر', publisher: 'وجد', tags: ['أدب كويتي', 'هدية'] });
+    const shelf = await request(app).get('/api/store/books').expect(200);
+    expect(shelf.body.data[0].quote_ar).toBeUndefined();
     const home = await request(app).get('/api/store/home').expect(200);
     expect(home.body.offers).toHaveLength(1);
     expect(home.body.shelves[0].books).toHaveLength(1);

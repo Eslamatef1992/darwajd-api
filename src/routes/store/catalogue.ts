@@ -226,8 +226,12 @@ storeCatalogueRouter.get('/categories/:slug/authors', async (req, res) => {
   res.json(rows.map((r) => ({ ...r, book_count: Number(r.book_count) })));
 });
 
+/** Extra fields only the book details page needs. */
+const detailCols = ['b.sample_page_1_url', 'b.sample_page_2_url', 'b.quote_ar', 'b.quote_en', 'b.quote_image_url', 'b.publisher', 'b.edition', 'b.dimensions', 'b.language', 'b.tags'];
+const splitTags = (v: string | null) => (v ? v.split(/[,،]/).map((s) => s.trim()).filter(Boolean) : []);
+
 storeCatalogueRouter.get('/books/:slug', optionalCustomer, async (req, res) => {
-  const book = await publishedBooks().where('b.slug', req.params.slug).select('b.description').first();
+  const book = await publishedBooks().where('b.slug', req.params.slug).select(['b.description', ...detailCols]).first();
   if (!book) throw notFound('Book');
   const [related, favourite] = await Promise.all([
     publishedBooks().where((w) => {
@@ -236,7 +240,8 @@ storeCatalogueRouter.get('/books/:slug', optionalCustomer, async (req, res) => {
     }).whereNot('b.id', book.id).orderBy('b.id', 'desc').limit(8),
     req.customer ? db('favourites').where({ customer_id: req.customer.id, book_id: book.id }).first('id') : null,
   ]);
-  res.json({ ...toPublicBook(book), description: book.description, is_favourite: Boolean(favourite), related: related.map(toPublicBook) });
+  const extras = Object.fromEntries(detailCols.map((c) => { const k = c.slice(2); const v = book[k]; delete book[k]; return [k, v ?? null]; }));
+  res.json({ ...toPublicBook(book), description: book.description, ...extras, tags: splitTags(extras.tags as string | null), is_favourite: Boolean(favourite), related: related.map(toPublicBook) });
 });
 
 storeCatalogueRouter.get('/books/:slug/reviews', async (req, res) => {
