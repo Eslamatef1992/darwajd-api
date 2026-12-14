@@ -16,7 +16,8 @@ export type EmailKind =
   | 'order-delivered'
   | 'order-cancelled'
   | 'order-refunded'
-  | 'back-in-stock';
+  | 'back-in-stock'
+  | 'review-reward';
 
 export interface EmailItem {
   title: string;
@@ -106,15 +107,16 @@ interface Copy {
 const off = (c: Pick<EmailCoupon, 'type'>, v: string | number, lang: Lang) => (c.type === 'percent' ? `${Number(v)}%` : money(v, lang));
 
 /** Welcome-gift lines: the discount (or its spend tiers), minimum order and end date. */
-function couponLines(c: EmailCoupon, lang: Lang): string[] {
+function couponLines(c: EmailCoupon, lang: Lang, forWhat: 'first' | 'next' = 'first'): string[] {
   const ar = lang === 'ar';
   const lines: string[] = [];
+  const gift = forWhat === 'first' ? (ar ? 'هديتك للطلب الأول' : 'A gift for your first order') : (ar ? 'هديتك لطلبك القادم' : 'A gift for your next order');
   if (c.tiers?.length) {
-    lines.push(ar ? 'هديتك للطلب الأول: كود خصم يزيد كلما زادت قيمة طلبك:' : 'A gift for your first order: a discount that grows with your order:');
+    lines.push(ar ? `${gift}: كود خصم يزيد كلما زادت قيمة طلبك:` : `${gift}: a discount that grows with your order:`);
     lines.push(c.tiers.map((t) => (ar ? `خصم ${off(c, t.value, lang)} عند طلب من ${money(t.min_order, lang)}` : `${off(c, t.value, lang)} off from ${money(t.min_order, lang)}`)).join(ar ? ' · ' : ' · '));
   } else {
     const min = Number(c.min_order ?? 0) > 0 ? (ar ? ` عند طلب من ${money(c.min_order, lang)}` : ` on orders from ${money(c.min_order, lang)}`) : '';
-    lines.push(ar ? `هديتك للطلب الأول: خصم ${off(c, c.value, lang)}${min}. استخدم الكود عند الدفع وأنت مسجّل الدخول.` : `A gift for your first order: ${off(c, c.value, lang)} off${min}. Use the code at checkout while signed in.`);
+    lines.push(ar ? `${gift}: خصم ${off(c, c.value, lang)}${min}. استخدم الكود عند الدفع وأنت مسجّل الدخول.` : `${gift}: ${off(c, c.value, lang)} off${min}. Use the code at checkout while signed in.`);
   }
   if (c.tiers?.length) lines.push(ar ? 'استخدم الكود عند الدفع وأنت مسجّل الدخول.' : 'Use the code at checkout while signed in.');
   if (c.ends_at) {
@@ -145,6 +147,20 @@ function copy(kind: EmailKind, v: EmailVars, lang: Lang, urls: Record<string, st
         ...(v.coupon ? { body: [hi, ar ? 'سعداء بانضمامك إلينا. من حسابك تتابع طلباتك، وتحفظ عناوينك، وتصلك أخبار إصداراتنا الجديدة أولاً بأول.' : "We're glad you joined us. From your account you can track your orders, save your addresses and hear about our new releases first.", ...couponLines(v.coupon, lang)], code: v.coupon.code } : {}),
         button: { label: ar ? 'تصفّح الكتب' : 'Browse books', url: urls.books_url },
       };
+    case 'review-reward': {
+      const book = ar ? v.book_title : v.book_title_en || v.book_title;
+      return {
+        subject: ar ? 'شكراً على رأيك، وهذه هديتك' : 'Thanks for your review, here is a gift',
+        heading: ar ? 'شكراً على رأيك' : 'Thanks for your review',
+        body: [
+          hi,
+          ar ? `شكراً لأنك شاركت رأيك${book ? ` في «${book}»` : ''}. آراء القرّاء تساعد غيرهم على اختيار كتابهم القادم.` : `Thank you for sharing your thoughts${book ? ` on "${book}"` : ''}. Readers' reviews help others choose their next book.`,
+          ...(v.coupon ? couponLines(v.coupon, lang, 'next') : []),
+        ],
+        code: v.coupon?.code,
+        button: { label: ar ? 'تصفّح الكتب' : 'Browse books', url: urls.books_url },
+      };
+    }
     case 'password-reset':
       return {
         subject: ar ? 'إعادة تعيين كلمة المرور' : 'Reset your password',

@@ -8,7 +8,7 @@ import { db } from '../../db/index.js';
 import { HttpError, badRequest, conflict } from '../../lib/errors.js';
 import { parse } from '../../lib/validate.js';
 import { requireCustomer, signCustomerToken } from '../../middleware/customerAuth.js';
-import { couponTiers, hasOrders, welcomeCoupon } from '../../services/cart.js';
+import { couponOffer, hasOrders, welcomeCoupon } from '../../services/cart.js';
 import { sendEmail } from '../../services/mailgun.js';
 import { asLang, reqLang } from '../../lib/lang.js';
 
@@ -51,7 +51,7 @@ storeAuthRouter.post('/register', limiter, async (req, res) => {
   const c = await db('customers').where({ id }).first();
   // A running new-customer coupon goes in the welcome email (not to a guest whose past orders came with them).
   const gift = (await hasOrders(id)) ? null : await welcomeCoupon();
-  const coupon = gift ? { code: gift.code, type: gift.type, value: gift.value, min_order: gift.min_order, tiers: couponTiers(gift), ends_at: gift.ends_at } : null;
+  const coupon = gift ? { code: gift.code, ...couponOffer(gift) } : null;
   await sendEmail(c.email, 'welcome', { name: c.name, coupon }, lang);
   res.status(201).json({ token: signCustomerToken(id), customer: publicCustomer(c) });
 });

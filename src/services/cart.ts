@@ -62,16 +62,24 @@ export async function hasOrders(customerId: number, trx: Trx | typeof db = db) {
   return !!(await trx('orders').where({ customer_id: customerId }).whereNotIn('status', ['cancelled', 'payment_failed']).first('id'));
 }
 
-/** The coupon sent to new sign-ups: the newest active, in-date, not used-up new-customer coupon. */
-export async function welcomeCoupon(trx: Trx | typeof db = db) {
+/** The coupon an audience gets by email: the newest active, in-date, not used-up one. */
+export async function audienceCoupon(audience: 'new_customers' | 'reviewers', trx: Trx | typeof db = db) {
   const now = new Date();
   return trx('coupons')
-    .where({ audience: 'new_customers', is_active: true })
+    .where({ audience, is_active: true })
     .where((q) => q.whereNull('starts_at').orWhere('starts_at', '<=', now))
     .where((q) => q.whereNull('ends_at').orWhere('ends_at', '>=', now))
     .where((q) => q.whereNull('usage_limit').orWhereRaw('used_count < usage_limit'))
     .orderBy('id', 'desc')
     .first();
+}
+
+/** The coupon sent to new sign-ups. */
+export const welcomeCoupon = (trx: Trx | typeof db = db) => audienceCoupon('new_customers', trx);
+
+/** What an emailed coupon gives, for emails and the website (never the code). */
+export function couponOffer(c: { type: 'percent' | 'fixed'; value: string; min_order: string; ends_at: Date | string | null; tiers?: unknown }) {
+  return { type: c.type, value: fromFils(toFils(c.value)), min_order: fromFils(toFils(c.min_order)), tiers: couponTiers(c), ends_at: c.ends_at };
 }
 
 export async function checkCoupon(code: string, subtotal: number, trx: Trx | typeof db = db, customerId?: number | null) {
@@ -84,6 +92,13 @@ export async function checkCoupon(code: string, subtotal: number, trx: Trx | typ
   if (c.audience === 'new_customers') {
     if (!customerId) return { ok: false as const, reason: 'login_required' };
     if (await hasOrders(customerId, trx)) return { ok: false as const, reason: 'not_new_customer' };
+  }
+  if (c.audience === 'reviewers') {
+    // Only the customer it was emailed to, and only once.
+    if (!customerId) return { ok: false as const, reason: 'login_required' };
+    if (!(await trx('coupon_grants').where({ coupon_id: c.id, customer_id: customerId }).first('id'))) return { ok: false as const, reason: 'reviewers_only' };
+    const used = await trx('orders').where({ customer_id: customerId, coupon_code: c.code }).whereNotIn('status', ['cancelled', 'payment_failed']).first('id');
+    if (used) return { ok: false as const, reason: 'already_used' };
   }
   const tiers = couponTiers(c);
   const minOrder = tiers ? toFils(tiers[0].min_order) : toFils(c.min_order);

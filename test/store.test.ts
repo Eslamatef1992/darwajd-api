@@ -149,6 +149,38 @@ describe('cart and checkout', () => {
     expect(outbox.find((m) => m.to === 'later@example.com' && m.template === 'welcome')!.html).not.toContain('WELCOME10');
   });
 
+  it('reviewers coupon: emailed once per customer on review, only they can use it, once', async () => {
+    const admin = await createUser('admin');
+    await request(app).post('/api/admin/coupons').set(auth(admin))
+      .send({ code: 'THANKS15', type: 'percent', value: '15', audience: 'reviewers' }).expect(201);
+    expect((await request(app).get('/api/store/settings').expect(200)).body.review_reward).toMatchObject({ type: 'percent', value: '15.000' });
+    const other = await createBook({ slug: 'other', price: '2.000', stock: 10 });
+    const text = 'رواية جميلة جداً قرأتها في ليلة واحدة وأنصح بها كل من يحب البحر';
+    const token = await register('rev@example.com');
+    const as = { Authorization: `Bearer ${token}` };
+    const quote = (h: Record<string, string> = {}) => request(app).post('/api/store/cart/quote').set(h)
+      .send({ items: [{ book_id: book, quantity: 1 }], coupon_code: 'THANKS15' }).expect(200);
+    expect((await quote(as)).body.coupon).toMatchObject({ valid: false, reason: 'reviewers_only' });
+
+    const first = await request(app).post('/api/store/books/novel/reviews').set(as).send({ rating: 5, body: text }).expect(201);
+    expect(first.body.reward).toMatchObject({ code: 'THANKS15', value: '15.000' });
+    expect(outbox.filter((m) => m.template === 'review-reward')).toHaveLength(1);
+    expect(outbox.find((m) => m.template === 'review-reward')!.html).toContain('THANKS15');
+    // A second review does not send it again.
+    const second = await request(app).post('/api/store/books/other/reviews').set(as).send({ rating: 4, body: text }).expect(201);
+    expect(second.body.reward).toBeNull();
+    expect(outbox.filter((m) => m.template === 'review-reward')).toHaveLength(1);
+
+    // Someone else who has not reviewed cannot use the code.
+    const stranger = await register('stranger@example.com');
+    expect((await quote({ Authorization: `Bearer ${stranger}` })).body.coupon).toMatchObject({ valid: false, reason: 'reviewers_only' });
+    expect((await quote(as)).body).toMatchObject({ discount: '0.600', coupon: { valid: true } });
+    mockGateway();
+    await request(app).post('/api/store/checkout').set(as)
+      .send({ items: [{ book_id: other, quantity: 1 }], coupon_code: 'THANKS15', customer, address, payment_method: 'knet' }).expect(201);
+    expect((await quote(as)).body.coupon).toMatchObject({ valid: false, reason: 'already_used' });
+  });
+
   it('charges the delivery fee of the chosen area, else its governorate, else the default', async () => {
     const admin = await createUser('admin');
     await request(app).put('/api/admin/settings').set(auth(admin))

@@ -11,7 +11,7 @@ import { db } from '../src/db/index.js';
 
 const kinds: EmailKind[] = [
   'welcome', 'password-reset', 'order-paid', 'payment-failed', 'order-processing',
-  'order-shipped', 'order-delivered', 'order-cancelled', 'order-refunded', 'back-in-stock',
+  'order-shipped', 'order-delivered', 'order-cancelled', 'order-refunded', 'back-in-stock', 'review-reward',
 ];
 
 async function main() {
@@ -36,6 +36,7 @@ async function main() {
     reset_url: `${web}/reset-password?token=sample`,
     book_title: 'ساق البامبو', book_title_en: 'The Bamboo Stalk', author_name: 'سعود السنعوسي', author_name_en: 'Saud Alsanousi',
     book_url: `${web}/books`,
+    coupon: { code: 'SAMPLE10', type: 'percent' as const, value: '10.000', min_order: '0.000', tiers: null, ends_at: null },
   };
   for (const kind of only ? [only as EmailKind] : kinds) {
     const r = await sendEmail(to, kind, sample, lang);

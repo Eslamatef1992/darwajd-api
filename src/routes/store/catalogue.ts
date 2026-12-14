@@ -1,4 +1,4 @@
-import { reqLang } from '../../lib/lang.js';
+import { reqLang, type Lang } from '../../lib/lang.js';
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import type { Knex } from 'knex';
@@ -10,7 +10,8 @@ import { badRequest, notFound } from '../../lib/errors.js';
 import { pageQuery, paginate } from '../../lib/pagination.js';
 import { parse } from '../../lib/validate.js';
 import { optionalCustomer, requireCustomer } from '../../middleware/customerAuth.js';
-import { effectivePrice } from '../../services/cart.js';
+import { audienceCoupon, couponOffer, effectivePrice } from '../../services/cart.js';
+import { sendEmail } from '../../services/mailgun.js';
 import { commonFee, getSettings } from '../../services/settings.js';
 
 export const storeCatalogueRouter = Router();
@@ -98,7 +99,7 @@ function applySort(q: Knex.QueryBuilder, sort: (typeof sorts)[number]) {
 
 /** Store settings the website needs (delivery fee, free shipping, governorates, contact links). */
 storeCatalogueRouter.get('/settings', async (_req, res) => {
-  const s = await getSettings();
+  const [s, reviewerCoupon] = await Promise.all([getSettings(), audienceCoupon('reviewers')]);
   res.set('Cache-Control', 'public, max-age=60');
   res.json({
     store_name: s.store_name, delivery_fee: commonFee(s) ?? s.delivery_fee, free_shipping_threshold: s.free_shipping_threshold,
@@ -106,6 +107,8 @@ storeCatalogueRouter.get('/settings', async (_req, res) => {
     currency_rates: s.currency_rates ?? null,
     // True when fees differ by address, so the cart says the fee depends on the area.
     delivery_by_area: commonFee(s) === null,
+    // The admin's "Reviewers" coupon offer (without its code), so the site can say what a review earns.
+    review_reward: reviewerCoupon ? couponOffer(reviewerCoupon) : null,
   });
 });
 
@@ -264,18 +267,30 @@ storeCatalogueRouter.post('/books/:slug/reviews', formLimiter, requireCustomer, 
   if (!name) throw fieldError('name', 'Name is required');
   const [id] = await db('reviews').insert({ book_id: book.id, customer_id: req.customer?.id ?? null, name, rating: body.rating, body: body.body || null });
   const review = toReview(await db('reviews as r').where('r.id', id).first(reviewCols(db)));
-  // Reward: a reader who bought the book gets a single-use 5% coupon for the next order (once per book).
-  let reward: { code: string; percent: number } | null = null;
-  if (req.customer && review.verified) {
-    const earlier = await db('reviews').where({ book_id: book.id, customer_id: req.customer.id }).whereNot({ id }).first('id');
-    if (!earlier) {
-      const code = `WAJD5-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      await db('coupons').insert({ code, type: 'percent', value: '5.000', min_order: '0.000', usage_limit: 1, ends_at: new Date(Date.now() + 90 * 864e5) });
-      reward = { code, percent: 5 };
-    }
-  }
-  res.status(201).json({ ...review, reward });
+  res.status(201).json({ ...review, reward: req.customer ? await reviewReward(req.customer, book.id, id, review.verified, reqLang(req)) : null });
 });
+
+/**
+ * The thank-you coupon for a review. An active "Reviewers" coupon from the admin wins: it is emailed
+ * once per customer (not per review). Without one, a verified buyer's first review of a book gets
+ * the built-in single-use 5% code.
+ */
+async function reviewReward(customer: { id: number; name: string | null; email: string }, bookId: number, reviewId: number, verified: boolean, lang: Lang) {
+  const c = await audienceCoupon('reviewers');
+  if (c) {
+    const inserted = await db('coupon_grants').insert({ coupon_id: c.id, customer_id: customer.id, review_id: reviewId }).onConflict(['coupon_id', 'customer_id']).ignore();
+    if (!inserted[0]) return null; // Already received this coupon.
+    const book = await db('books').where({ id: bookId }).first('title_ar', 'title_en');
+    await sendEmail(customer.email, 'review-reward', { name: customer.name, book_title: book?.title_ar, book_title_en: book?.title_en, coupon: { code: c.code, ...couponOffer(c) } }, lang);
+    return { code: c.code, ...couponOffer(c) };
+  }
+  if (!verified) return null;
+  const earlier = await db('reviews').where({ book_id: bookId, customer_id: customer.id }).whereNot({ id: reviewId }).first('id');
+  if (earlier) return null;
+  const code = `WAJD5-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  await db('coupons').insert({ code, type: 'percent', value: '5.000', min_order: '0.000', usage_limit: 1, ends_at: new Date(Date.now() + 90 * 864e5) });
+  return { code, type: 'percent' as const, value: '5.000', min_order: '0.000', tiers: null, ends_at: null };
+}
 
 /** "Was this review helpful? Yes". Anonymous; the rate limit keeps it honest enough. */
 storeCatalogueRouter.post('/reviews/:id/helpful', formLimiter, async (req, res) => {
