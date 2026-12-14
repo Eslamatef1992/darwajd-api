@@ -1,3 +1,4 @@
+import { gccCodes } from '../lib/gcc.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
@@ -26,11 +27,15 @@ const listQuery = pageQuery.extend({
   payment_method: z.string().optional(),
   from: z.string().date().optional(),
   to: z.string().date().optional(),
+  country: z.enum(gccCodes).optional(),
 });
 
 function listOrdersQuery(q: z.infer<typeof listQuery>) {
+  // Country: a book-fair sale takes its POS session's country; website orders are delivered in Kuwait.
   const query = db('orders as o')
+    .leftJoin('pos_sessions as ps', 'ps.id', 'o.pos_session_id')
     .select(
+      db.raw("coalesce(ps.country, 'KW') as country"),
       'o.id', 'o.number', 'o.channel', 'o.status', 'o.payment_status', 'o.payment_method', 'o.total', 'o.currency',
       'o.customer_name', 'o.customer_phone', 'o.created_at',
       db.raw('(select coalesce(sum(quantity),0) from order_items i where i.order_id = o.id) as item_count'),
@@ -45,6 +50,7 @@ function listOrdersQuery(q: z.infer<typeof listQuery>) {
   if (q.payment_method) query.where('o.payment_method', q.payment_method);
   if (q.from) query.where('o.created_at', '>=', `${q.from} 00:00:00`);
   if (q.to) query.where('o.created_at', '<=', `${q.to} 23:59:59`);
+  if (q.country) query.whereRaw("coalesce(ps.country, 'KW') = ?", [q.country]);
   return query;
 }
 
@@ -63,9 +69,9 @@ ordersRouter.get('/export.csv', staff, async (req, res) => {
   const q = parse(listQuery, req.query);
   const rows = await listOrdersQuery(q).limit(10000);
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const header = ['number', 'channel', 'status', 'payment_status', 'payment_method', 'total_kwd', 'customer_name', 'customer_phone', 'items', 'created_at'];
+  const header = ['number', 'country', 'channel', 'status', 'payment_status', 'payment_method', 'total', 'currency', 'customer_name', 'customer_phone', 'items', 'created_at'];
   const lines = rows.map((r: Record<string, unknown>) =>
-    [r.number, r.channel, r.status, r.payment_status, r.payment_method, r.total, r.customer_name, r.customer_phone, r.item_count, new Date(r.created_at as string).toISOString()].map(esc).join(','),
+    [r.number, r.country, r.channel, r.status, r.payment_status, r.payment_method, r.total, r.currency, r.customer_name, r.customer_phone, r.item_count, new Date(r.created_at as string).toISOString()].map(esc).join(','),
   );
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="orders.csv"');

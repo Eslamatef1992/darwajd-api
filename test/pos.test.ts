@@ -131,5 +131,9 @@ describe('POS', () => {
     // The dashboard adds it up in KWD: 61.35 / 12.2 = 5.029
     const d = await request(app).get('/api/admin/dashboard').set(auth(admin));
     expect(d.body.today.pos).toBe('5.029');
+    const sa = await request(app).get('/api/admin/orders').query({ country: 'SA' }).set(auth(admin)).expect(200);
+    expect(sa.body.data).toHaveLength(1);
+    expect(sa.body.data[0]).toMatchObject({ country: 'SA', currency: 'SAR' });
+    expect((await request(app).get('/api/admin/orders').query({ country: 'AE' }).set(auth(admin))).body.data).toHaveLength(0);
   });
 });
