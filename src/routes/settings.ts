@@ -29,6 +29,7 @@ settingsRouter.put('/', requireRole(), async (req, res) => {
       pos_return_days: z.coerce.number().int().min(0).max(365),
       governorates: z.array(z.object({ name: z.string().trim().min(1), areas: z.array(z.string().trim().min(1)).transform((a) => a.filter(isAreaName)) })),
       governorate_fees: z.record(z.string().trim().min(1).max(80), money),
+      contact_email: z.string().trim().max(500).refine((v) => v === '' || v.split(',').every((e) => z.email().safeParse(e.trim()).success), 'Enter valid email addresses separated by commas'),
       area_fees: z.record(z.string().trim().min(1).max(80), money),
       currency_rates: z.partialRecord(z.enum(['SAR', 'AED', 'QAR', 'BHD', 'OMR']), z.coerce.number().positive()),
     }).partial(),

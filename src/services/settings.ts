@@ -14,6 +14,8 @@ export interface StoreSettings {
   governorate_fees: Record<string, string>;
   /** Delivery fee per area (KWD), keyed by the area's Arabic name. Wins over the governorate fee. */
   area_fees: Record<string, string>;
+  /** Where Contact us messages are emailed (comma-separated for several). They are also kept in the admin panel. */
+  contact_email: string;
   /** Display-only conversion for GCC visitors: units of each currency per 1 KWD. Orders are charged in KWD. */
   currency_rates: Record<string, number>;
 }
@@ -37,6 +39,7 @@ export const defaultSettings: StoreSettings = {
   ],
   governorate_fees: {},
   area_fees: {},
+  contact_email: 'darrwajd@gmail.com',
   currency_rates: { SAR: 12.2, AED: 11.95, QAR: 11.85, BHD: 1.225, OMR: 1.255 },
 };
 

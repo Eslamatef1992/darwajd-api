@@ -265,9 +265,17 @@ describe('customer accounts', () => {
       type: 'publish', name: 'كاتب', email: 'k@example.com', message: 'نبذة عن الرواية', book_title: 'عنوان', book_genre: 'novel', published_before: false, attachment_url: up.body.url,
     }).expect(201);
     expect(await db('contact_messages').where({ book_title: 'عنوان' }).first()).toMatchObject({ book_genre: 'novel', published_before: 0 });
+    const mail = outbox.at(-1)!;
+    expect(mail).toMatchObject({ to: 'darrwajd@gmail.com', replyTo: 'k@example.com' });
+    expect(mail.text).toContain('عنوان الكتاب: عنوان');
+    const owner = await createUser('admin');
+    await request(app).put('/api/admin/settings').set(auth(owner)).send({ contact_email: 'a@x.com, b@x.com' }).expect(200);
+    await request(app).put('/api/admin/settings').set(auth(owner)).send({ contact_email: 'not-an-email' }).expect(400);
+    await request(app).post('/api/store/contact').send({ type: 'other', name: 'سارة', phone: '99990000', message: 'سؤال عن الطلب' }).expect(201);
+    expect(outbox.at(-1)).toMatchObject({ to: 'a@x.com,b@x.com' });
     const admin = await createUser('editor');
     const list = await request(app).get('/api/admin/contact-messages').set(auth(admin)).expect(200);
-    expect(list.body.data[0]).toMatchObject({ type: 'publish', status: 'new' });
+    expect(list.body.data[1]).toMatchObject({ type: 'publish', status: 'new' });
   });
 });
 

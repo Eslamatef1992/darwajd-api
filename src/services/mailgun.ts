@@ -13,7 +13,7 @@ export interface SendResult {
 }
 
 /** Messages captured when Mailgun is not configured (dev and tests). */
-export const outbox: { to: string; subject: string; template?: EmailKind; lang?: Lang; variables?: EmailVars; html?: string; text?: string }[] = [];
+export const outbox: { to: string; subject: string; template?: EmailKind; lang?: Lang; variables?: EmailVars; html?: string; text?: string; replyTo?: string }[] = [];
 
 export function mailgunConfigured(): boolean {
   return Boolean(config.mailgun.apiKey && config.mailgun.domain);
@@ -72,9 +72,9 @@ export async function customerLang(email: string | null | undefined): Promise<La
   return asLang(c?.lang);
 }
 
-export async function sendText(to: string, subject: string, text: string): Promise<SendResult> {
+export async function sendText(to: string, subject: string, text: string, replyTo?: string | null): Promise<SendResult> {
   if (!mailgunConfigured()) {
-    outbox.push({ to, subject, text });
+    outbox.push({ to, subject, text, replyTo: replyTo ?? undefined });
     return { sent: false, error: 'not_configured' };
   }
   const form = new FormData();
@@ -82,5 +82,6 @@ export async function sendText(to: string, subject: string, text: string): Promi
   form.append('to', to);
   form.append('subject', subject);
   form.append('text', text);
+  if (replyTo) form.append('h:Reply-To', replyTo);
   return post(form);
 }

@@ -12,6 +12,7 @@ import { logger } from '../../lib/logger.js';
 import { parse } from '../../lib/validate.js';
 import { optionalCustomer } from '../../middleware/customerAuth.js';
 import { assertCartOk, quoteCart } from '../../services/cart.js';
+import { getSettings } from '../../services/settings.js';
 import { asLang, reqLang } from '../../lib/lang.js';
 import { sendText } from '../../services/mailgun.js';
 import { addEvent, assignNumbers } from '../../services/orders.js';
@@ -211,12 +212,19 @@ checkoutRouter.post('/contact', limiter, async (req, res) => {
     ...body, email: body.email || null, phone: body.phone || null, subject: body.subject || null,
     book_title: body.book_title || null, book_genre: body.book_genre ?? null, published_before: body.published_before ?? null, attachment_url: body.attachment_url ?? null,
   });
-  if (config.mailgun.staffTo) {
-    const labels = { request: 'طلب كتاب', publish: 'نشر كتاب', other: 'رسالة' };
-    await sendText(config.mailgun.staffTo, `${labels[body.type]} جديد من ${body.name}`,
-      [`النوع: ${labels[body.type]}`, `الاسم: ${body.name}`, `البريد: ${body.email ?? '-'}`, `الهاتف: ${body.phone ?? '-'}`, `الموضوع: ${body.subject ?? '-'}`,
-      ...(body.type === 'publish' ? [`عنوان الكتاب: ${body.book_title ?? '-'}`, `النوع: ${body.book_genre ?? '-'}`, `نشر من قبل: ${body.published_before == null ? '-' : body.published_before ? 'نعم' : 'لا'}`, `الملف: ${body.attachment_url ?? '-'}`] : []),
-      '', body.message].join('\n'));
+  // Emailed to the address in Admin > Settings (and the server's MAIL_STAFF_TO, if set); replying answers the customer.
+  const to = [...new Set([...(await getSettings()).contact_email.split(','), config.mailgun.staffTo].map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  if (to.length) {
+    const labels = { request: 'طلب', publish: 'نشر كتاب', other: 'أخرى' };
+    const genres = { novel: 'رواية', poetry: 'شعر', self_development: 'تطوير ذات', english: 'إنجليزي' };
+    const text = [
+      `رسالة جديدة من صفحة تواصل معنا (رقم ${id})`, '',
+      `موضوع الرسالة: ${labels[body.type]}`, `الاسم: ${body.name}`, `رقم الهاتف: ${body.phone ?? '-'}`, `البريد الإلكتروني: ${body.email ?? '-'}`,
+      ...(body.subject ? [`العنوان: ${body.subject}`] : []),
+      ...(body.type === 'publish' ? [`عنوان الكتاب: ${body.book_title ?? '-'}`, `نوع الكتاب: ${body.book_genre ? genres[body.book_genre] : '-'}`, `نشر من قبل: ${body.published_before == null ? '-' : body.published_before ? 'نعم' : 'لا'}`, `الملف: ${body.attachment_url ?? '-'}`] : []),
+      '', 'الرسالة:', body.message, '', `كل الرسائل في لوحة التحكم: ${config.adminUrl}/messages`,
+    ].join('\n').trim();
+    await sendText(to.join(','), `تواصل معنا: ${labels[body.type]} من ${body.name}`, text, body.email);
   }
   res.status(201).json({ ok: true, id });
 });
