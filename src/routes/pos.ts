@@ -8,6 +8,7 @@ import { parse } from '../lib/validate.js';
 import { requireRole } from '../middleware/auth.js';
 import { addEvent, assignNumbers, getOrderDetail } from '../services/orders.js';
 import { getSettings } from '../services/settings.js';
+import { countryUnitFils, gccCodes, gccCountries, roundForCurrency, type GccCountry } from '../lib/gcc.js';
 import { moveStock } from '../services/stock.js';
 
 /**
@@ -20,10 +21,13 @@ const cashiers = requireRole('sales');
 const money = z.union([z.string(), z.number()]).transform((v) => toFils(v));
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 
-/** Sale price applies only when it is set and lower than the list price. */
-function effectiveFils(b: { price: string; sale_price: string | null }): number {
-  const sale = toFils(b.sale_price);
-  return sale > 0 && sale < toFils(b.price) ? sale : toFils(b.price);
+/** Units of the session currency per 1 KWD (1 for Kuwait), from Settings > currency rates. */
+async function rateFor(country: GccCountry): Promise<number> {
+  const cur = gccCountries[country].currency;
+  if (cur === 'KWD') return 1;
+  const rate = Number((await getSettings()).currency_rates?.[cur]);
+  if (!(rate > 0)) throw badRequest('missing_rate', `Set the ${cur} exchange rate in Settings first`);
+  return rate;
 }
 
 async function openSessionFor(userId: number, trx: Trx | typeof db = db) {
@@ -72,14 +76,23 @@ posRouter.get('/session/current', cashiers, async (req, res) => {
 });
 
 posRouter.post('/sessions', cashiers, async (req, res) => {
-  const body = parse(z.object({ location: z.string().trim().min(1).max(160), opening_float: money.default(0) }), req.body);
+  const body = parse(z.object({ location: z.string().trim().min(1).max(160), opening_float: money.default(0), country: z.enum(gccCodes).optional() }), req.body);
   const existing = await openSessionFor(req.user!.id);
   if (existing) throw conflict('session_already_open', 'You already have an open session', { sessionId: existing.id });
+  // Sales staff assigned to a country always sell there; admins and unassigned staff choose.
+  const me = req.user!;
+  const assigned = (me.pos_country ?? null) as GccCountry | null;
+  if (assigned && me.role === 'sales' && body.country && body.country !== assigned) throw forbidden('You are assigned to sell in another country');
+  const country: GccCountry = (me.role === 'sales' && assigned) || body.country || assigned || 'KW';
+  const fxRate = await rateFor(country);
   const [id] = await db('pos_sessions').insert({
     admin_user_id: req.user!.id,
     location: body.location,
-    opening_float: fromFils(body.opening_float),
+    opening_float: fromFils(roundForCurrency(body.opening_float, country)),
     opened_at: new Date(),
+    country,
+    currency: gccCountries[country].currency,
+    fx_rate: fxRate,
   });
   res.status(201).json(await db('pos_sessions').where({ id }).first());
 });
@@ -141,7 +154,7 @@ function strip<T extends Record<string, unknown>>(t: T) {
 
 posRouter.get('/customers', cashiers, async (req, res) => {
   const { phone } = parse(z.object({ phone: z.string().trim().min(3) }), req.query);
-  const rows = await db('customers').whereLike('phone', `%${phone}%`).limit(10).select('id', 'name', 'phone', 'email');
+  const rows = await db('customers').where('phone', 'like', `%${phone}%`).limit(10).select('id', 'name', 'phone', 'email');
   res.json({ data: rows });
 });
 
@@ -187,7 +200,9 @@ posRouter.post('/sales', cashiers, async (req, res) => {
   if (!session) throw conflict('no_open_session', 'Open a POS session before selling');
 
   const orderId = await db.transaction(async (trx) => {
-    const books = await trx('books').whereIn('id', body.items.map((i) => i.book_id)).select('id', 'title_ar', 'price', 'sale_price');
+    const books = await trx('books').whereIn('id', body.items.map((i) => i.book_id)).select('*');
+    const country = session.country as GccCountry;
+    const rate = Number(session.fx_rate);
     const byId = new Map(books.map((b) => [b.id, b]));
 
     let subtotal = 0;
@@ -195,7 +210,8 @@ posRouter.post('/sales', cashiers, async (req, res) => {
       const b = byId.get(i.book_id);
       if (!b) throw badRequest('book_not_found', `Book ${i.book_id} not found`);
       // Offline sales keep the price the cashier saw; online sales always use the current price.
-      const unit = body.offline && i.unit_price !== undefined ? i.unit_price : effectiveFils(b);
+      // Prices are in the session's currency (the country's own price, else KWD converted at the session's rate).
+      const unit = body.offline && i.unit_price !== undefined ? i.unit_price : countryUnitFils(b, country, rate);
       const gross = unit * i.quantity;
       if (i.line_discount > gross) throw badRequest('invalid_discount', 'A line discount is larger than the line total');
       subtotal += gross - i.line_discount;
@@ -232,6 +248,8 @@ posRouter.post('/sales', cashiers, async (req, res) => {
       subtotal: fromFils(subtotal),
       discount: fromFils(body.discount),
       total: fromFils(total),
+      currency: session.currency,
+      fx_rate: session.fx_rate,
       pos_session_id: session.id,
       pos_client_id: body.client_id,
       created_by_admin_id: req.user!.id,
@@ -280,11 +298,11 @@ posRouter.get('/sales', cashiers, async (req, res) => {
   }
   const query = db('orders as o')
     .where('o.channel', 'pos')
-    .select('o.id', 'o.number', 'o.status', 'o.payment_method', 'o.total', 'o.refunded_total', 'o.customer_phone', 'o.created_at', 'o.stock_conflict',
+    .select('o.id', 'o.number', 'o.status', 'o.payment_method', 'o.total', 'o.currency', 'o.refunded_total', 'o.customer_phone', 'o.created_at', 'o.stock_conflict',
       db.raw('(select coalesce(sum(quantity),0) from order_items i where i.order_id = o.id) as item_count'))
     .orderBy('o.id', 'desc');
   if (sessionId) query.where('o.pos_session_id', sessionId);
-  if (q.search) query.where((w) => w.whereLike('o.number', `%${q.search}%`).orWhereLike('o.invoice_number', `%${q.search}%`));
+  if (q.search) query.where((w) => w.where('o.number', 'like', `%${q.search}%`).orWhere('o.invoice_number', 'like', `%${q.search}%`));
   res.json(await paginate(query, q));
 });
 
@@ -369,7 +387,7 @@ posRouter.post('/sales/:id/return', cashiers, async (req, res) => {
       ...(full ? { status: 'refunded' } : {}),
       updated_at: trx.fn.now(),
     });
-    await addEvent(trx, { orderId: id, type: 'return', from: o.status, to: full ? 'refunded' : o.status, note: `${fromFils(refund)} د.ك ${body.method === 'cash' ? 'نقداً' : 'على البطاقة'}${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
+    await addEvent(trx, { orderId: id, type: 'return', from: o.status, to: full ? 'refunded' : o.status, note: `${fromFils(refund)} ${o.currency === 'KWD' ? 'د.ك' : o.currency} ${body.method === 'cash' ? 'نقداً' : 'على البطاقة'}${body.reason ? ` — ${body.reason}` : ''}`, adminUserId: req.user!.id });
   });
   res.json(await getOrderDetail(id));
 });

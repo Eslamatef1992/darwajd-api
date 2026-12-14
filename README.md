@@ -1,6 +1,6 @@
 # Dar Wajd API
 
-Node.js + Express + MySQL backend for the Dar Wajd bookstore. This first version serves the **admin panel** and the **POS for book fairs**, and holds the **UPayments** and **Mailgun** integrations that the website will share.
+Node.js + Express + MySQL backend for the Dar Wajd bookstore. This first version serves the **admin panel** and the **POS for book fairs**, and holds the **Tap Payments** and **Mailgun** integrations that the website will share.
 
 - Node 20+, Express 5, TypeScript, Knex (migrations and queries), MySQL 8
 - Money is KWD with 3 decimals: stored as `DECIMAL(10,3)`, calculated in integer fils (`src/lib/money.ts`)
@@ -40,7 +40,7 @@ All admin routes are under `/api/admin` and need `Authorization: Bearer <token>`
 | Auth | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/change-password` |
 | Dashboard | `GET /dashboard` (today vs yesterday, web vs POS, orders by status, low stock, top sellers, 30-day sales) |
 | Orders | `GET /orders` (filters: status, channel, payment method, dates, search), `GET /orders/counts`, `GET /orders/export.csv`, `GET /orders/:id`, `POST /orders/:id/status`, `POST /orders/:id/notes`, `POST /orders/:id/refund` |
-| Payments | `GET /api/payments`, `POST /api/payments/:id/recheck`, `POST /api/payments/upayments/webhook` (public) |
+| Payments | `GET /api/payments`, `POST /api/payments/:id/recheck`, `POST /api/payments/tap/webhook` (public) |
 | Catalogue | `/books` (CRUD, `by-isbn/:isbn` for barcode scans), `/books/:id/stock` (adjust), `/books/:id/stock-movements`, `/authors`, `/categories` |
 | Customers | `GET /customers`, `GET /customers/:id` |
 | Coupons | `/coupons` CRUD with state (active, scheduled, expired, used up) |
@@ -48,6 +48,20 @@ All admin routes are under `/api/admin` and need `Authorization: Bearer <token>`
 | Staff | `/users` CRUD (the last active admin cannot be removed or demoted) |
 | Uploads | `POST /uploads/images` (JPG/PNG/WebP up to 5 MB, served from `/uploads`) |
 | POS | `GET /pos/session/current`, `POST /pos/sessions`, `GET /pos/sessions/:id/summary`, `POST /pos/sessions/:id/close`, `POST /pos/sales`, `GET /pos/sales`, `GET /pos/sales/:id`, `GET /pos/sales/lookup/:number`, `POST /pos/sales/:id/void`, `POST /pos/sales/:id/return`, `GET /pos/customers?phone=` |
+
+### Website (storefront) routes
+
+Public routes are under `/api/store`. Customer accounts use their own tokens from `/api/store/auth/login` (signed with a different key, so they never work on the admin API).
+
+| Area | Routes |
+| --- | --- |
+| Catalogue | `GET /settings`, `GET /home`, `GET /categories`, `GET /categories/:slug/authors`, `GET /books` (search, category, author(s), offers, in_stock, sort: newest, bestsellers, price_asc, price_desc, title, rating), `GET /books/:slug`, `GET/POST /books/:slug/reviews`, `POST /books/:slug/notify-me`, `GET /authors`, `GET /authors/:slug`, `POST /authors/:slug/follow`, `GET /search/suggest` |
+| Cart and checkout | `POST /cart/quote` (database prices, stock, coupon, delivery), `POST /checkout` (creates the order, reserves stock, returns the Tap `payment_url` and a guest `access_token`), `GET /orders/:number?token=&tap_id=` (result page; re-checks the charge with Tap), `POST /orders/:number/pay` (retry) |
+| Customer auth | `POST /auth/register`, `POST /auth/login`, `GET/PUT /auth/me`, `POST /auth/change-password`, `POST /auth/forgot-password`, `POST /auth/reset-password` |
+| Account | `GET /account/orders` (tabs current, completed, cancelled), `GET /account/orders/:number`, `POST /account/orders/:number/cancel` (unpaid only), `/account/addresses` CRUD, `/account/favourites`, `/account/follows`, `/account/reviews` |
+| Contact | `POST /contact` (request, publish, other; emails `MAIL_STAFF_TO`) |
+
+Admin additions: `GET/PATCH /api/admin/reviews`, `GET/PATCH /api/admin/contact-messages`, `GET /api/admin/back-in-stock`.
 
 Errors always look like `{ "error": { "code": "insufficient_stock", "message": "...", "details": ... } }`.
 
@@ -59,28 +73,36 @@ Errors always look like `{ "error": { "code": "insufficient_stock", "message": "
 - **Offline sales**: the POS device gives every sale a `client_id`. Re-sending the same sale returns the stored one (no duplicates). Sales sent with `offline: true` keep the price the cashier saw and are recorded even if stock went below zero; those orders get `stock_conflict = 1` for review.
 - Returns refund what the customer paid for those copies (after line and order discounts), put the books back in stock, and count against the cashier's open session. Voiding a whole sale is admin-only and only while its session is open.
 
-## UPayments
+## Tap Payments
 
-`src/services/upayments.ts` wraps the v1 API: `POST /api/v1/charge`, `GET /api/v1/get-payment-status/{track_id}`, `POST /api/v1/create-refund`.
+`src/services/tap.ts` wraps Tap API v2: `POST /v2/charges`, `GET /v2/charges/{id}`, `POST /v2/refunds`.
 
-- The storefront checkout calls `startUPaymentsCharge(orderId, source)` from `src/services/payments.ts` and redirects to the returned link. `returnUrl`/`cancelUrl` go to `${WEB_URL}/checkout/result`.
-- Set the webhook (notification) URL to `${API_PUBLIC_URL}/api/payments/upayments/webhook`. The webhook is not signed by UPayments, so the API never trusts its body: it re-reads the status from UPayments by `track_id`, and applying a status twice changes nothing.
-- Web orders take stock when they are created (`pending_payment`). A failed payment puts it back and emails the customer; a later successful retry takes it again.
-- Refunds are full or partial from the order screen (admin only).
-- `UPAYMENTS_BASE_URL` defaults to the sandbox. Confirm the production base URL with UPayments before going live.
+- Keys are entered by an admin in **Admin > Settings > Payments** (test `sk_test_…` and live `sk_live_…`, plus the mode).
+  They are checked with Tap, stored AES-256-GCM encrypted in `integration_secrets` (key derived from `JWT_SECRET`), and never returned to the browser (only a masked hint).
+  `TAP_SECRET_KEY` in `.env` is an optional fallback. If `JWT_SECRET` changes, the keys must be entered again.
+- Checkout calls `startOnlinePayment(orderId, choice)`: KNET → `src_kw.knet`, card → `src_card`, Apple Pay / Google Pay → `src_all` (Tap's page shows the wallets enabled on the account).
+- Tap returns the customer to `${WEB_URL}/checkout/result?order=…&tap_id=chg_…` and POSTs the charge to `${API_PUBLIC_URL}/api/payments/tap/webhook`.
+  Neither is trusted: the charge is fetched again from Tap, and applying it twice changes nothing.
+- Refunds (full or partial) go through `POST /v2/refunds` from the admin order page.
 
 ## Mailgun
 
-`src/services/mailgun.ts` sends stored templates with `t:variables`. When `MAILGUN_API_KEY` is empty, emails are logged instead of sent (dev and tests).
+`src/services/mailgun.ts` sends bilingual HTML emails built in `src/emails/render.ts` (no templates to upload).
+Every email holds the whole message in Arabic and English: the recipient's language first, the other below.
+The language is the one the customer uses on the website (`customers.lang`, `orders.lang`, sent by the site as `X-Lang`).
+When `MAILGUN_API_KEY` is empty, emails are logged instead of sent (dev and tests).
 
-| Template | Sent when |
+| Email | Sent when |
 | --- | --- |
-| `password-reset` | Admin forgot password (link valid 1 hour) |
-| `order-shipped` | Staff set an order to shipped |
-| `payment-failed` | UPayments reports a final failed payment |
-| `back-in-stock` | Stock goes from 0 to above 0 and the storefront's `back_in_stock_requests` table has waiting emails |
+| `welcome` | A customer signs up |
+| `password-reset` | Customer or staff forgot password (link valid 1 hour) |
+| `order-paid` | Tap confirms payment (order confirmation with items and totals) |
+| `payment-failed` | Tap reports a failed or declined payment |
+| `order-processing`, `order-shipped`, `order-delivered`, `order-cancelled`, `order-refunded` | Staff change a web order's status |
+| `order-refunded` | A refund (full or partial) goes through Tap |
+| `back-in-stock` | Stock goes from 0 to above 0 and someone asked to be notified |
 
-The HTML lives in `src/emails/templates`. Upload or update all of them with `npm run mailgun:templates`.
+Send samples to a real inbox: `npm run mail:test -- you@example.com [ar|en] [kind]`.
 
 ## Deploying
 
@@ -92,7 +114,7 @@ Not deployed yet. Domains (all A records to 187.124.162.239):
 | `admin.darwajd.com` | Admin panel and POS (static build of darwajd-admin) |
 | `www.darwajd.com` | Website |
 
-Production settings are in `.env.production.example`: CORS allows `www`, the apex and `admin`; UPayments returns customers to `https://www.darwajd.com/checkout/result`; the webhook to set in the UPayments dashboard is `https://back.darwajd.com/api/payments/upayments/webhook`; Mailgun reset links point to `https://admin.darwajd.com/reset-password`.
+Production settings are in `.env.production.example`: CORS allows `www`, the apex and `admin`; Tap returns customers to `https://www.darwajd.com/checkout/result` and posts to `https://back.darwajd.com/api/payments/tap/webhook` (both sent with each charge); Mailgun reset links point to `https://admin.darwajd.com/reset-password`.
 
 **The server already runs another website. Nothing here may change it.** Before deploying:
 

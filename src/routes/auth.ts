@@ -8,7 +8,7 @@ import { db } from '../db/index.js';
 import { HttpError, badRequest } from '../lib/errors.js';
 import { parse } from '../lib/validate.js';
 import { requireAuth, signToken } from '../middleware/auth.js';
-import { sendTemplate } from '../services/mailgun.js';
+import { sendEmail } from '../services/mailgun.js';
 
 export const authRouter = Router();
 
@@ -24,7 +24,7 @@ authRouter.post('/login', limiter, async (req, res) => {
   }
   if (!user.is_active) throw new HttpError(403, 'account_disabled', 'This account is disabled');
   await db('admin_users').where({ id: user.id }).update({ last_login_at: db.fn.now() });
-  const authUser = { id: user.id, name: user.name, email: user.email, role: user.role };
+  const authUser = { id: user.id, name: user.name, email: user.email, role: user.role, pos_country: user.pos_country ?? null };
   res.json({ token: signToken(authUser), user: authUser });
 });
 
@@ -42,9 +42,7 @@ authRouter.post('/forgot-password', limiter, async (req, res) => {
       token_hash: sha256(token),
       expires_at: new Date(Date.now() + 60 * 60 * 1000),
     });
-    await sendTemplate(user.email, 'إعادة تعيين كلمة المرور', 'password-reset', {
-      reset_url: `${config.adminUrl}/reset-password?token=${token}`,
-    });
+    await sendEmail(user.email, 'password-reset', { name: user.name, reset_url: `${config.adminUrl}/reset-password?token=${token}` }, 'ar');
   }
   // Same answer whether or not the email exists, so accounts cannot be discovered.
   res.json({ ok: true });

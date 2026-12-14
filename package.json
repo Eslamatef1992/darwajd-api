@@ -10,7 +10,7 @@
     "migrate": "tsx scripts/migrate.ts latest",
     "rollback": "tsx scripts/migrate.ts rollback",
     "seed": "tsx scripts/seed.ts",
-    "mailgun:templates": "tsx scripts/upload-mailgun-templates.ts",
+    "mail:test": "tsx scripts/send-test-email.ts",
     "test": "vitest run"
   },
   "repository": {
