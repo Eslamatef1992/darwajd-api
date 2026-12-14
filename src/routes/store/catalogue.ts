@@ -11,7 +11,7 @@ import { pageQuery, paginate } from '../../lib/pagination.js';
 import { parse } from '../../lib/validate.js';
 import { optionalCustomer } from '../../middleware/customerAuth.js';
 import { effectivePrice } from '../../services/cart.js';
-import { getSettings } from '../../services/settings.js';
+import { commonFee, getSettings } from '../../services/settings.js';
 
 export const storeCatalogueRouter = Router();
 
@@ -101,11 +101,11 @@ storeCatalogueRouter.get('/settings', async (_req, res) => {
   const s = await getSettings();
   res.set('Cache-Control', 'public, max-age=60');
   res.json({
-    store_name: s.store_name, delivery_fee: s.delivery_fee, free_shipping_threshold: s.free_shipping_threshold,
+    store_name: s.store_name, delivery_fee: commonFee(s) ?? s.delivery_fee, free_shipping_threshold: s.free_shipping_threshold,
     whatsapp_number: s.whatsapp_number, instagram_url: s.instagram_url, governorates: s.governorates,
     currency_rates: s.currency_rates ?? null,
-    // True when the admin set fees per governorate or area, so the cart says the fee depends on the address.
-    delivery_by_area: Object.values({ ...s.governorate_fees, ...s.area_fees }).some((v) => v !== '' && v != null),
+    // True when fees differ by address, so the cart says the fee depends on the area.
+    delivery_by_area: commonFee(s) === null,
   });
 });
 

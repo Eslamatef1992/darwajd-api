@@ -6,7 +6,7 @@ import { fromFils, toFils } from '../lib/money.js';
 import { parse } from '../lib/validate.js';
 import { requireRole } from '../middleware/auth.js';
 import { mailgunConfigured, sendText } from '../services/mailgun.js';
-import { getSettings, saveSettings } from '../services/settings.js';
+import { getSettings, isAreaName, saveSettings } from '../services/settings.js';
 import { activeSecret, checkTapKey, getTapKeys, maskKey, saveTapKeys } from '../services/tap.js';
 
 export const settingsRouter = Router();
@@ -27,7 +27,7 @@ settingsRouter.put('/', requireRole(), async (req, res) => {
       default_low_stock_threshold: z.coerce.number().int().min(0),
       pos_cash_difference_threshold: money,
       pos_return_days: z.coerce.number().int().min(0).max(365),
-      governorates: z.array(z.object({ name: z.string().trim().min(1), areas: z.array(z.string().trim().min(1)) })),
+      governorates: z.array(z.object({ name: z.string().trim().min(1), areas: z.array(z.string().trim().min(1)).transform((a) => a.filter(isAreaName)) })),
       governorate_fees: z.record(z.string().trim().min(1).max(80), money),
       area_fees: z.record(z.string().trim().min(1).max(80), money),
       currency_rates: z.partialRecord(z.enum(['SAR', 'AED', 'QAR', 'BHD', 'OMR']), z.coerce.number().positive()),

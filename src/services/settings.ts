@@ -57,7 +57,24 @@ export async function getSettings(): Promise<StoreSettings> {
   const rows = await db('settings').select('key', 'value');
   const out: Record<string, unknown> = { ...defaultSettings };
   for (const r of rows) out[r.key] = parseValue(r.value);
-  return out as unknown as StoreSettings;
+  return tidy(out as unknown as StoreSettings);
+}
+
+/** An area name that is only digits/dots (e.g. a fee typed into the areas box by mistake) is not an area. */
+export const isAreaName = (a: string) => !/^[\s\d٠-٩.,،-]*$/.test(a);
+
+/**
+ * Fees are set per governorate and area; the old single delivery fee is no longer shown in the admin.
+ * A governorate without its own fee takes the old fee, so nothing changes for customers until the admin sets one.
+ */
+function tidy(s: StoreSettings): StoreSettings {
+  const governorate_fees = { ...(s.governorate_fees ?? {}) };
+  for (const g of s.governorates ?? []) {
+    if (governorate_fees[g.name] === undefined || governorate_fees[g.name] === '') governorate_fees[g.name] = s.delivery_fee;
+  }
+  const governorates = (s.governorates ?? []).map((g) => ({ ...g, areas: (g.areas ?? []).filter(isAreaName) }));
+  const area_fees = Object.fromEntries(Object.entries(s.area_fees ?? {}).filter(([a]) => isAreaName(a)));
+  return { ...s, governorates, governorate_fees, area_fees };
 }
 
 export async function saveSettings(patch: Partial<StoreSettings>) {
@@ -79,5 +96,11 @@ export function deliveryFeeFor(s: StoreSettings, address?: { governorate?: strin
   if (areaFee !== undefined && areaFee !== null && String(areaFee) !== '') return String(areaFee);
   const govFee = gov ? s.governorate_fees?.[gov] : undefined;
   if (govFee !== undefined && govFee !== null && String(govFee) !== '') return String(govFee);
-  return s.delivery_fee;
+  return commonFee(s) ?? s.delivery_fee;
+}
+
+/** The single fee when every governorate and area costs the same, else null. */
+export function commonFee(s: StoreSettings): string | null {
+  const fees = new Set([...Object.values(s.governorate_fees ?? {}), ...Object.values(s.area_fees ?? {})].map((v) => Number(v).toFixed(3)));
+  return fees.size === 1 ? [...fees][0] : null;
 }

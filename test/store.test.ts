@@ -269,6 +269,21 @@ describe('customer accounts', () => {
 
 describe('store settings', () => {
   beforeEach(resetDb);
+  it('drops number-only area names and gives every governorate a fee', async () => {
+    const admin = await createUser('admin');
+    await request(app).put('/api/admin/settings').set(auth(admin))
+      .send({ delivery_fee: '1.000', governorates: [{ name: 'حولي', areas: ['2', 'منطقة جديدة'] }, { name: 'الجهراء', areas: [] }], governorate_fees: { 'حولي': '1.500' } }).expect(200);
+    await db('settings').where({ key: 'area_fees' }).delete();
+    const s = await request(app).get('/api/admin/settings').set(auth(admin)).expect(200);
+    expect(s.body.governorates[0].areas).toEqual(['منطقة جديدة']);
+    expect(s.body.governorate_fees).toEqual({ 'حولي': '1.500', 'الجهراء': '1.000' });
+    const pub = await request(app).get('/api/store/settings').expect(200);
+    expect(pub.body.delivery_by_area).toBe(true);
+    await request(app).put('/api/admin/settings').set(auth(admin)).send({ governorate_fees: { 'حولي': '2.000', 'الجهراء': '2.000' } }).expect(200);
+    const same = await request(app).get('/api/store/settings').expect(200);
+    expect(same.body).toMatchObject({ delivery_by_area: false, delivery_fee: '2.000' });
+  });
+
   it('reads string settings saved by the admin panel', async () => {
     const admin = await createUser('admin');
     await request(app).put('/api/admin/settings').set(auth(admin)).send({ delivery_fee: '1.500', instagram_url: 'https://instagram.com/darwajd' }).expect(200);
