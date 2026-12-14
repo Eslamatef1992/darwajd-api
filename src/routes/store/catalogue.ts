@@ -9,7 +9,7 @@ import { db } from '../../db/index.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { pageQuery, paginate } from '../../lib/pagination.js';
 import { parse } from '../../lib/validate.js';
-import { optionalCustomer } from '../../middleware/customerAuth.js';
+import { optionalCustomer, requireCustomer } from '../../middleware/customerAuth.js';
 import { effectivePrice } from '../../services/cart.js';
 import { commonFee, getSettings } from '../../services/settings.js';
 
@@ -250,7 +250,8 @@ storeCatalogueRouter.get('/books/:slug/reviews', async (req, res) => {
   res.json({ ...page, data: (page.data as Record<string, unknown>[]).map(toReview), breakdown });
 });
 
-storeCatalogueRouter.post('/books/:slug/reviews', formLimiter, optionalCustomer, async (req, res) => {
+// Any signed-in customer can review; buying the book is not required (it only earns the 5% reward).
+storeCatalogueRouter.post('/books/:slug/reviews', formLimiter, requireCustomer, async (req, res) => {
   const body = parse(z.object({
     rating: z.coerce.number().int().min(1).max(5),
     body: z.string().trim().max(3000).nullish()
@@ -259,7 +260,7 @@ storeCatalogueRouter.post('/books/:slug/reviews', formLimiter, optionalCustomer,
   }), req.body);
   const book = await db('books').where({ slug: req.params.slug, status: 'published' }).first('id');
   if (!book) throw notFound('Book');
-  const name = req.customer?.name || body.name;
+  const name = body.name || req.customer?.name;
   if (!name) throw fieldError('name', 'Name is required');
   const [id] = await db('reviews').insert({ book_id: book.id, customer_id: req.customer?.id ?? null, name, rating: body.rating, body: body.body || null });
   const review = toReview(await db('reviews as r').where('r.id', id).first(reviewCols(db)));

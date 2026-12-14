@@ -55,9 +55,13 @@ describe('storefront catalogue', () => {
 
   it('takes reviews and back-in-stock requests, and emails when the book returns', async () => {
     const bookId = await createBook({ slug: 'gone', stock: 0 });
-    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4 }).expect(400); // guest needs a name
-    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4, name: 'ضيف', body: 'جميل' }).expect(400); // under 10 words
-    const posted = await request(app).post('/api/store/books/gone/reviews')
+    const text = 'رواية جميلة جداً قرأتها في ليلة واحدة وأنصح بها كل من يحب البحر';
+    await request(app).post('/api/store/books/gone/reviews').send({ rating: 4, name: 'ضيف', body: text }).expect(401); // guests must sign in
+    const token = await register();
+    const as = { Authorization: `Bearer ${token}` };
+    await request(app).post('/api/store/books/gone/reviews').set(as).send({ rating: 4, name: 'ضيف', body: 'جميل' }).expect(400); // under 10 words
+    // Signed in but never bought it: allowed, no reward.
+    const posted = await request(app).post('/api/store/books/gone/reviews').set(as)
       .send({ rating: 4, name: 'ضيف', body: 'رواية جميلة جداً قرأتها في ليلة واحدة وأنصح بها كل من يحب البحر' }).expect(201);
     expect(posted.body).toMatchObject({ verified: false, reward: null, helpful_count: 0 });
     await request(app).post(`/api/store/reviews/${posted.body.id}/helpful`).expect(200);
