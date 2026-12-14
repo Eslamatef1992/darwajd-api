@@ -30,13 +30,30 @@ export interface Quote {
   delivery_fee: string;
   free_shipping_threshold: string;
   total: string;
-  coupon: { code: string; valid: boolean; reason?: string } | null;
+  coupon: {
+    code: string; valid: boolean; reason?: string; min_order?: string;
+    type?: 'percent' | 'fixed';
+    /** Spend tiers of a tiered coupon; `tier` is the one reached, `next_tier` the next one up and how much more to spend. */
+    tiers?: CouponTier[]; tier?: CouponTier | null; next_tier?: (CouponTier & { remaining: string }) | null;
+  } | null;
 }
 
 /** The price a customer pays for one copy: the sale price when it is lower than the list price. */
 export function effectivePrice(book: { price: string; sale_price: string | null }): string {
   const sale = book.sale_price ? toFils(book.sale_price) : 0;
   return sale > 0 && sale < toFils(book.price) ? fromFils(sale) : fromFils(toFils(book.price));
+}
+
+export interface CouponTier { min_order: string; value: string }
+
+/** A coupon's spend tiers, sorted by min_order, or null for a single-value coupon. */
+export function couponTiers(c: { tiers?: unknown }): CouponTier[] | null {
+  let t = c.tiers;
+  if (typeof t === 'string') { try { t = JSON.parse(t); } catch { return null; } }
+  if (!Array.isArray(t) || !t.length) return null;
+  return t
+    .map((x) => ({ min_order: fromFils(toFils(x.min_order)), value: fromFils(toFils(x.value)) }))
+    .sort((a, b) => toFils(a.min_order) - toFils(b.min_order));
 }
 
 /** Checks a coupon against the cart subtotal. Returns the discount in fils, or a reason it cannot be used. */
@@ -47,9 +64,15 @@ export async function checkCoupon(code: string, subtotal: number, trx: Trx | typ
   if (c.starts_at && new Date(c.starts_at) > now) return { ok: false as const, reason: 'not_started' };
   if (c.ends_at && new Date(c.ends_at) < now) return { ok: false as const, reason: 'expired' };
   if (c.usage_limit && c.used_count >= c.usage_limit) return { ok: false as const, reason: 'used_up' };
-  if (subtotal < toFils(c.min_order)) return { ok: false as const, reason: 'min_order', minOrder: fromFils(toFils(c.min_order)) };
-  const discount = c.type === 'percent' ? percentOf(subtotal, toFils(c.value) / 1000) : Math.min(toFils(c.value), subtotal);
-  return { ok: true as const, coupon: c, discount };
+  const tiers = couponTiers(c);
+  const minOrder = tiers ? toFils(tiers[0].min_order) : toFils(c.min_order);
+  if (subtotal < minOrder) return { ok: false as const, reason: 'min_order', minOrder: fromFils(minOrder), coupon: c, tiers };
+  // Tiered: the highest tier the subtotal reaches applies.
+  const reached = tiers ? tiers.filter((t) => subtotal >= toFils(t.min_order)).pop()! : null;
+  const next = tiers ? tiers.find((t) => subtotal < toFils(t.min_order)) ?? null : null;
+  const value = toFils(reached ? reached.value : c.value);
+  const discount = c.type === 'percent' ? percentOf(subtotal, value / 1000) : Math.min(value, subtotal);
+  return { ok: true as const, coupon: c, discount, tiers, tier: reached, next };
 }
 
 /**
@@ -89,7 +112,21 @@ export async function quoteCart(items: CartInputItem[], couponCode?: string | nu
   let coupon: Quote['coupon'] = null;
   if (couponCode?.trim()) {
     const r = await checkCoupon(couponCode, subtotal, trx);
-    coupon = r.ok ? { code: r.coupon.code, valid: true } : { code: couponCode.trim().toUpperCase(), valid: false, reason: r.reason };
+    if (r.ok) {
+      coupon = { code: r.coupon.code, valid: true, type: r.coupon.type };
+      if (r.tiers) {
+        coupon.tiers = r.tiers;
+        coupon.tier = r.tier;
+        coupon.next_tier = r.next ? { ...r.next, remaining: fromFils(toFils(r.next.min_order) - subtotal) } : null;
+      }
+    } else {
+      coupon = { code: couponCode.trim().toUpperCase(), valid: false, reason: r.reason };
+      if (r.reason === 'min_order') {
+        coupon.min_order = r.minOrder;
+        coupon.type = r.coupon.type;
+        if (r.tiers) coupon.tiers = r.tiers;
+      }
+    }
     if (r.ok) discount = r.discount;
   }
 

@@ -96,6 +96,28 @@ describe('cart and checkout', () => {
     expect(bad.body.coupon).toMatchObject({ valid: false, reason: 'invalid' });
   });
 
+  it('applies the highest spend tier the cart reaches', async () => {
+    const admin = await createUser('admin');
+    const cheap = await createBook({ slug: 'cheap', price: '5.000', stock: 50 });
+    await request(app).post('/api/admin/coupons').set(auth(admin))
+      .send({ code: 'tiers', type: 'percent', value: '1', tiers: [{ min_order: '35', value: '10' }, { min_order: '25', value: '5' }] })
+      .expect(201)
+      .expect((r) => expect(r.body).toMatchObject({ value: '5.000', min_order: '25.000', tiers: [{ min_order: '25.000', value: '5.000' }, { min_order: '35.000', value: '10.000' }] }));
+    const quote = (qty: number) => request(app).post('/api/store/cart/quote').send({ items: [{ book_id: cheap, quantity: qty }], coupon_code: 'TIERS' }).expect(200);
+    const below = await quote(4); // 20 KWD
+    expect(below.body.coupon).toMatchObject({ valid: false, reason: 'min_order', min_order: '25.000' });
+    const mid = await quote(6); // 30 KWD -> 5%
+    expect(mid.body).toMatchObject({ discount: '1.500', coupon: { valid: true, tier: { min_order: '25.000', value: '5.000' }, next_tier: { min_order: '35.000', remaining: '5.000' } } });
+    const top = await quote(8); // 40 KWD -> 10%
+    expect(top.body).toMatchObject({ discount: '4.000', coupon: { valid: true, tier: { value: '10.000' }, next_tier: null } });
+    // Tiers must climb in both spend and discount.
+    await request(app).post('/api/admin/coupons').set(auth(admin))
+      .send({ code: 'BADTIERS', type: 'percent', value: '1', tiers: [{ min_order: '25', value: '10' }, { min_order: '35', value: '5' }] }).expect(400);
+    // Single-value coupons are unchanged.
+    await request(app).post('/api/admin/coupons').set(auth(admin)).send({ code: 'FLAT', type: 'fixed', value: '2', min_order: '10' }).expect(201)
+      .expect((r) => expect(r.body.tiers).toBeNull());
+  });
+
   it('charges the delivery fee of the chosen area, else its governorate, else the default', async () => {
     const admin = await createUser('admin');
     await request(app).put('/api/admin/settings').set(auth(admin))
