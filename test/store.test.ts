@@ -160,6 +160,23 @@ describe('cart and checkout', () => {
     expect(outbox.find((m) => m.to === 'later@example.com' && m.template === 'welcome')!.html).not.toContain('WELCOME10');
   });
 
+  it('admin lists, searches and deletes reviews; editors cannot delete; the book rating updates', async () => {
+    const admin = await createUser('admin');
+    const editor = await createUser('editor');
+    const text = 'رواية جميلة جداً قرأتها في ليلة واحدة وأنصح بها كل من يحب البحر';
+    const as = { Authorization: `Bearer ${await register('one@example.com')}` };
+    const low = await request(app).post('/api/store/books/novel/reviews').set(as).send({ rating: 1, body: text }).expect(201);
+    await request(app).post('/api/store/books/novel/reviews').set({ Authorization: `Bearer ${await register('two@example.com')}` }).send({ rating: 5, body: text }).expect(201);
+    expect((await request(app).get('/api/store/books/novel').expect(200)).body.rating).toBe(3);
+    const list = await request(app).get('/api/admin/reviews').query({ search: 'one@example' }).set(auth(editor)).expect(200);
+    expect(list.body.data).toHaveLength(1);
+    expect(list.body.data[0]).toMatchObject({ rating: 1, customer_email: 'one@example.com', book_slug: 'novel' });
+    await request(app).delete(`/api/admin/reviews/${low.body.id}`).set(auth(editor)).expect(403);
+    await request(app).delete(`/api/admin/reviews/${low.body.id}`).set(auth(admin)).expect(204);
+    await request(app).delete(`/api/admin/reviews/${low.body.id}`).set(auth(admin)).expect(404);
+    expect((await request(app).get('/api/store/books/novel').expect(200)).body.rating).toBe(5);
+  });
+
   it('reviewers coupon: emailed once per customer on review, only they can use it, once', async () => {
     const admin = await createUser('admin');
     await request(app).post('/api/admin/coupons').set(auth(admin))
