@@ -119,7 +119,7 @@ function couponLines(c: EmailCoupon, lang: Lang): string[] {
   if (c.tiers?.length) lines.push(ar ? 'استخدم الكود عند الدفع وأنت مسجّل الدخول.' : 'Use the code at checkout while signed in.');
   if (c.ends_at) {
     const d = new Date(c.ends_at).toISOString().slice(0, 10);
-    lines.push(ar ? `صالح حتى ${d}.` : `Valid until ${d}.`);
+    lines.push(ar ? `صالح حتى \u2066${d}\u2069.` : `Valid until ${d}.`);
   }
   return lines;
 }
