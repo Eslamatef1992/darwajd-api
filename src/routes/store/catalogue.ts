@@ -245,10 +245,14 @@ storeCatalogueRouter.get('/books/:slug', optionalCustomer, async (req, res) => {
 });
 
 storeCatalogueRouter.get('/books/:slug/reviews', async (req, res) => {
-  const q = parse(pageQuery, req.query);
+  const q = parse(pageQuery.extend({ sort: z.enum(['newest', 'highest', 'lowest', 'helpful']).default('newest') }), req.query);
   const book = await db('books').where({ slug: req.params.slug, status: 'published' }).first('id');
   if (!book) throw notFound('Book');
-  const query = db('reviews as r').where({ 'r.book_id': book.id, 'r.status': 'approved' }).orderBy('r.id', 'desc').select(reviewCols(db));
+  const query = db('reviews as r').where({ 'r.book_id': book.id, 'r.status': 'approved' }).select(reviewCols(db));
+  if (q.sort === 'highest') query.orderBy('r.rating', 'desc');
+  if (q.sort === 'lowest') query.orderBy('r.rating', 'asc');
+  if (q.sort === 'helpful') query.orderBy('r.helpful_count', 'desc');
+  query.orderBy('r.id', 'desc');
   const [page, dist] = await Promise.all([
     paginate(query, q),
     db('reviews').where({ book_id: book.id, status: 'approved' }).groupBy('rating').select('rating').count({ n: '*' }),

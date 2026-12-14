@@ -74,6 +74,11 @@ describe('storefront catalogue', () => {
     const reviews = await request(app).get('/api/store/books/gone/reviews').expect(200);
     expect(reviews.body.breakdown[4]).toBe(1);
     expect(reviews.body.data[0]).toMatchObject({ helpful_count: 1, verified: false });
+    await db('reviews').insert({ book_id: bookId, name: 'ب', rating: 2, body: 'x', status: 'approved' });
+    const low = await request(app).get('/api/store/books/gone/reviews?sort=lowest').expect(200);
+    expect(low.body.data.map((r: { rating: number }) => r.rating)).toEqual([2, 4]);
+    const high = await request(app).get('/api/store/books/gone/reviews?sort=highest').expect(200);
+    expect(high.body.data[0].rating).toBe(4);
     await request(app).post('/api/store/books/gone/notify-me').send({ email: 'Wait@Example.com' }).expect(201);
     await request(app).post('/api/store/books/gone/notify-me').send({ email: 'wait@example.com' }).expect(201);
     expect(await db('back_in_stock_requests').count({ n: '*' }).first()).toMatchObject({ n: 1 });
